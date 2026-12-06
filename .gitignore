@@ -1,0 +1,9 @@
+node_modules/
+packed/
+# What `npm run dev` and `builddog-extension shot` write: screenshots to
+# look at, never shipped (BuildDog skips dotted folders in an extension).
+.sprintengine/
+*.key
+*.pem
+*.tgz.tmp
+.DS_Store

@@ -1,0 +1,24 @@
+{
+  "name": "sprint-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sprint Engine — a BuildDog extension (MCP tools template).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "builddog-extension test",
+    "validate": "builddog-extension validate extension",
+    "check": "npm run typecheck && npm test && builddog-extension check extension",
+    "dev": "builddog-extension dev watch extension --check --shot extension/.sprintengine/shots",
+    "pack": "builddog-extension pack extension",
+    "keygen": "builddog-extension keygen --out \"~/.builddog/keys/sprint-engine.key\""
+  },
+  "devDependencies": {
+    "@builddog/extension-sdk": "file:vendor/builddog-extension-sdk-4.0.0-beta.1.tgz",
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2"
+  }
+}
