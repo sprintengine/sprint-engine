@@ -1,0 +1,257 @@
+// The board's records: tasks, features and the board's own settings, and the
+// small rules that every writer shares. Nothing here touches BuildDog, so the
+// rules are easy to test on their own.
+
+export const LANES = ['triage', 'ready', 'in_progress', 'in_review', 'done'] as const
+export type Lane = (typeof LANES)[number]
+
+export const LANE_TITLES: Record<Lane, string> = {
+  triage: 'Triage',
+  ready: 'Ready',
+  in_progress: 'In progress',
+  in_review: 'In review',
+  done: 'Done',
+}
+
+export const LINK_KINDS = ['pull_request', 'mockup', 'chat', 'other'] as const
+export type LinkKind = (typeof LINK_KINDS)[number]
+
+export type Link = {
+  kind: LinkKind
+  /** The address the link points at: a web address, or a chat's own address. */
+  url: string
+  title?: string
+  addedAt: number
+}
+
+/** Who wrote a note or made a change: the owner, the engine itself, or an agent. */
+export type Who =
+  | { kind: 'owner' }
+  | { kind: 'engine' }
+  | { kind: 'agent'; workspaceId?: string; agentId?: string; cliId?: string; name?: string }
+
+export type Note = {
+  at: number
+  who: Who
+  text: string
+}
+
+/** The chat that holds a task. */
+export type Holder = {
+  workspaceId: string
+  agentId: string
+  cliId?: string
+  model?: string
+  /**
+   * True when the extension started this chat (directly or through a
+   * scheduled agent), so it can send the chat messages. A chat the extension
+   * did not start can hold a task, but only reads notes on its own.
+   */
+  ownChat: boolean
+  since: number
+}
+
+/**
+ * When a Ready task may start. Absent means "with the next free agent".
+ * `at` waits for a moment, through a one-time scheduled agent. `reset` waits
+ * for the plan limit of the task's CLI and model to reset after `after`.
+ */
+export type StartRule = { kind: 'at'; at: number; scheduleId?: string } | { kind: 'reset'; after: number }
+
+/** Why a task is waiting on a plan limit, and until when (null when unknown). */
+export type LimitWait = {
+  cli: string
+  model?: string
+  until: number | null
+  since: number
+}
+
+/** The engine's record of a chat it started for a task that is still in Ready. */
+export type Launch = {
+  at: number
+  commandId: string
+  /** Why the chat could not be started; the task is not tried again until it moves. */
+  failed?: string
+}
+
+export type Task = {
+  id: string
+  title: string
+  body: string
+  featureId?: string
+  lane: Lane
+  order: number
+  links: Link[]
+  log: Note[]
+  holder?: Holder
+  start?: StartRule
+  cli?: string
+  model?: string
+  review?: string
+  limitWait?: LimitWait
+  launch?: Launch
+  archived: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export type Feature = {
+  id: string
+  name: string
+  body: string
+  archived: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+/** One task as the index keeps it: enough for a list, never the body or the log. */
+export type TaskRow = {
+  id: string
+  title: string
+  lane: Lane
+  order: number
+  featureId?: string
+  archived: boolean
+  holder?: { workspaceId: string; agentId: string; cliId?: string; model?: string; ownChat: boolean }
+  start?: StartRule
+  cli?: string
+  model?: string
+  review?: string
+  limitWait?: LimitWait
+  launch?: Launch
+  pullRequests: string[]
+  updatedAt: number
+}
+
+export type FeatureRow = { id: string; name: string; archived: boolean }
+
+export type BoardIndex = {
+  version: 1
+  nextTask: number
+  nextFeature: number
+  rows: TaskRow[]
+  features: FeatureRow[]
+  /** A workspace of this project that chats for the board can be started from. */
+  homeWorkspaceId?: string
+}
+
+export type BoardSettings = {
+  /** Start a chat for each task that enters Ready. */
+  pickUpReady: boolean
+  /** How many chats the board runs at once. */
+  maxAgents: number
+  /** The CLI and model a task without its own uses; absent leaves the choice to BuildDog. */
+  cli?: string
+  model?: string
+}
+
+export const DEFAULT_SETTINGS: BoardSettings = { pickUpReady: false, maxAgents: 3 }
+export const MAX_AGENTS_LIMIT = 16
+
+export const LIMITS = {
+  title: 200,
+  body: 100_000,
+  note: 4_000,
+  review: 200,
+  url: 2_000,
+  linkTitle: 200,
+  featureName: 80,
+  links: 100,
+} as const
+
+/** How long a chat the engine started may take to be recorded before the task counts as free again. */
+export const LAUNCH_GRACE_MS = 10 * 60_000
+
+export function emptyIndex(): BoardIndex {
+  return { version: 1, nextTask: 1, nextFeature: 1, rows: [], features: [] }
+}
+
+export const taskKey = (id: string): string => `task.${id}`
+export const featureKey = (id: string): string => `feature.${id}`
+export const INDEX_KEY = 'index'
+export const SETTINGS_KEY = 'settings'
+
+/**
+ * Reads what an agent or a person typed as a task id: `t12`, `T12`, `12` or
+ * the number 12 all name task `t12`. Null for anything else.
+ */
+export function normaliseTaskId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return `t${value}`
+  if (typeof value !== 'string') return null
+  const match = /^\s*#?t?(\d{1,9})\s*$/i.exec(value)
+  if (!match) return null
+  const number = Number(match[1])
+  return number > 0 ? `t${number}` : null
+}
+
+export function rowOf(task: Task): TaskRow {
+  const row: TaskRow = {
+    id: task.id,
+    title: task.title,
+    lane: task.lane,
+    order: task.order,
+    archived: task.archived,
+    pullRequests: task.links.filter((link) => link.kind === 'pull_request').map((link) => normaliseUrl(link.url)),
+    updatedAt: task.updatedAt,
+  }
+  if (task.featureId) row.featureId = task.featureId
+  if (task.holder) {
+    row.holder = {
+      workspaceId: task.holder.workspaceId,
+      agentId: task.holder.agentId,
+      ownChat: task.holder.ownChat,
+      ...(task.holder.cliId ? { cliId: task.holder.cliId } : {}),
+      ...(task.holder.model ? { model: task.holder.model } : {}),
+    }
+  }
+  if (task.start) row.start = task.start
+  if (task.cli) row.cli = task.cli
+  if (task.model) row.model = task.model
+  if (task.review) row.review = task.review
+  if (task.limitWait) row.limitWait = task.limitWait
+  if (task.launch) row.launch = task.launch
+  return row
+}
+
+/** A pull request's address in one spelling, so a merge finds the task that linked it. */
+export function normaliseUrl(url: string): string {
+  const trimmed = url.trim()
+  try {
+    const parsed = new URL(trimmed)
+    parsed.hash = ''
+    parsed.search = ''
+    const path = parsed.pathname.replace(/\/+$/, '').replace(/\/(files|commits|checks)$/, '')
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}`
+  } catch {
+    return trimmed
+  }
+}
+
+/** The order that puts a task at `index` among `others` (sorted, without the task itself). */
+export function orderAt(others: readonly number[], index: number): number {
+  const at = Math.max(0, Math.min(index, others.length))
+  const before = at > 0 ? others[at - 1] : undefined
+  const after = at < others.length ? others[at] : undefined
+  if (before === undefined && after === undefined) return 1024
+  if (before === undefined) return (after as number) - 1024
+  if (after === undefined) return before + 1024
+  return (before + after) / 2
+}
+
+/** Whether a lane's orders have grown so close that a midpoint would no longer separate them. */
+export function ordersTooClose(orders: readonly number[]): boolean {
+  for (let i = 1; i < orders.length; i += 1) {
+    if (orders[i] - orders[i - 1] < 1e-6) return true
+  }
+  return false
+}
+
+export function sameHolder(holder: Holder | TaskRow['holder'] | undefined, agentId: string | undefined): boolean {
+  return holder !== undefined && agentId !== undefined && holder.agentId === agentId
+}
+
+export function describeWho(who: Who): string {
+  if (who.kind === 'owner') return 'the owner'
+  if (who.kind === 'engine') return 'Sprint Engine'
+  return who.name ?? (who.cliId ? `a ${who.cliId} agent` : 'an agent')
+}

@@ -1,0 +1,658 @@
+// What can happen to a board, and the rules for each change.
+//
+// Every change runs under the board's lock (see lock.ts): it reads the index
+// and the task, decides, writes the task and then the index, and only then
+// lets the next change to that board start. That is what makes sprint_take
+// atomic: two agents can call it at the same moment, but the second one reads
+// the task only after the first one's holder is saved, and is refused.
+//
+// The engine itself never starts chats or schedules. It reports each change
+// it made (`committed`), and the launcher reacts to them.
+
+import { notFound, OpError } from './errors'
+import { createKeyedLock, type KeyedLock } from './lock'
+import {
+  type BoardIndex,
+  type BoardSettings,
+  type Feature,
+  type Holder,
+  LANE_TITLES,
+  type Lane,
+  LAUNCH_GRACE_MS,
+  LIMITS,
+  type Link,
+  type LinkKind,
+  MAX_AGENTS_LIMIT,
+  normaliseUrl,
+  orderAt,
+  ordersTooClose,
+  type StartRule,
+  type Task,
+  type TaskRow,
+  type Who,
+} from './model'
+import { type BoardStore, createBoardStore } from './store'
+import type { ModuleStorageService } from '@builddog/extension-sdk'
+
+/** The chat that called a tool, as the call's metadata names it. */
+export type Caller = {
+  workspaceId?: string
+  agentId?: string
+  cliId?: string
+  name?: string
+}
+
+export type Actor = { kind: 'owner' } | { kind: 'engine' } | { kind: 'agent'; caller: Caller }
+
+/** One task as a change left it, and as it was before (null for a new task). */
+export type Commit = { root: string; before: Task | null; after: Task }
+
+export type ListFilter = {
+  lane?: Lane
+  featureId?: string
+  text?: string
+  includeArchived?: boolean
+}
+
+export type AddInput = {
+  title: string
+  body?: string
+  feature?: string
+  lane?: Lane
+  links?: Array<{ kind: LinkKind; url: string; title?: string }>
+  cli?: string
+  model?: string
+}
+
+export type EditInput = { title?: string; body?: string; feature?: string | null }
+
+export type TakeResult = { task: Task; already: boolean } | null
+
+export type FeatureView = Feature & { counts: Record<Lane, number>; total: number }
+
+export type EngineDeps = {
+  storage: ModuleStorageService
+  now: () => number
+  /** Hears every change, after the board's lock is released. */
+  committed?: (commits: Commit[]) => void
+}
+
+export function whoOf(actor: Actor): Who {
+  if (actor.kind !== 'agent') return { kind: actor.kind }
+  const { workspaceId, agentId, cliId, name } = actor.caller
+  return {
+    kind: 'agent',
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(cliId ? { cliId } : {}),
+    ...(name ? { name } : {}),
+  }
+}
+
+const emptyCounts = (): Record<Lane, number> => ({ triage: 0, ready: 0, in_progress: 0, in_review: 0, done: 0 })
+
+/** Whether a Ready task's start rule lets it start now. */
+export function startIsDue(start: StartRule | undefined, now: number): boolean {
+  if (!start) return true
+  if (start.kind === 'at') return start.at <= now
+  return start.after <= now
+}
+
+/** Whether a chat the engine started for a task may still be on its way to take it. */
+export function launchIsActive(row: Pick<TaskRow, 'launch'>, now: number): boolean {
+  return row.launch !== undefined && row.launch.failed === undefined && now - row.launch.at < LAUNCH_GRACE_MS
+}
+
+export type Engine = ReturnType<typeof createEngine>
+
+export function createEngine(deps: EngineDeps) {
+  const lock: KeyedLock = createKeyedLock()
+  const stores = new Map<string, BoardStore>()
+  const storeFor = (root: string): BoardStore => {
+    let store = stores.get(root)
+    if (!store) {
+      store = createBoardStore(deps.storage, root)
+      stores.set(root, store)
+    }
+    return store
+  }
+
+  const report = (commits: Commit[]): void => {
+    if (commits.length > 0) deps.committed?.(commits)
+  }
+
+  /** Runs `work` under the board's lock, then reports what it changed. */
+  const change = async <T>(
+    root: string,
+    work: (store: BoardStore, index: BoardIndex, commits: Commit[]) => Promise<T>,
+  ): Promise<T> => {
+    const commits: Commit[] = []
+    const result = await lock(root, async () => {
+      const store = storeFor(root)
+      const index = await store.readIndex()
+      return work(store, index, commits)
+    })
+    report(commits)
+    return result
+  }
+
+  const loadTask = async (store: BoardStore, index: BoardIndex, id: string): Promise<Task> => {
+    if (!index.rows.some((row) => row.id === id)) throw notFound(id)
+    const task = await store.readTask(id)
+    if (!task) throw notFound(id)
+    return task
+  }
+
+  const save = async (store: BoardStore, index: BoardIndex, commits: Commit[], before: Task | null, after: Task) => {
+    after.updatedAt = deps.now()
+    await store.saveTask(index, after)
+    commits.push({ root: store.root, before, after })
+  }
+
+  const note = (task: Task, who: Who, text: string): void => {
+    task.log.push({ at: deps.now(), who, text })
+  }
+
+  const lastOrder = (index: BoardIndex, lane: Lane, except?: string): number => {
+    const orders = index.rows.filter((row) => row.lane === lane && row.id !== except).map((row) => row.order)
+    return orders.length === 0 ? 1024 : Math.max(...orders) + 1024
+  }
+
+  // Finds a feature by id or by name, ignoring case, and makes one when the
+  // name is new. Answers its id.
+  const featureFor = async (store: BoardStore, index: BoardIndex, value: string): Promise<string> => {
+    const wanted = value.trim()
+    const byId = index.features.find((feature) => feature.id === wanted)
+    if (byId) return byId.id
+    const byName = index.features.find((feature) => feature.name.toLowerCase() === wanted.toLowerCase())
+    if (byName) return byName.id
+    if (wanted.length === 0 || wanted.length > LIMITS.featureName) {
+      throw new OpError('invalid', `A feature name has 1 to ${LIMITS.featureName} characters.`)
+    }
+    const now = deps.now()
+    const feature: Feature = {
+      id: `f${index.nextFeature}`,
+      name: wanted,
+      body: '',
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    }
+    index.nextFeature += 1
+    await store.writeFeature(feature)
+    index.features.push({ id: feature.id, name: feature.name, archived: false })
+    return feature.id
+  }
+
+  const holderFor = (caller: Caller, info: { ownChat: boolean; model?: string }): Holder => {
+    if (!caller.workspaceId || !caller.agentId) {
+      throw new OpError(
+        'not_allowed',
+        'Only a BuildDog chat can hold a task, because the task is linked to the chat that holds it. Call this from a chat in BuildDog.',
+      )
+    }
+    return {
+      workspaceId: caller.workspaceId,
+      agentId: caller.agentId,
+      ...(caller.cliId ? { cliId: caller.cliId } : {}),
+      ...(info.model ? { model: info.model } : {}),
+      ownChat: info.ownChat,
+      since: deps.now(),
+    }
+  }
+
+  // Leaves the lane a task was in: whatever only made sense there goes.
+  const leaveLane = (task: Task, to: Lane): void => {
+    if (to !== 'ready') {
+      delete task.launch
+      delete task.limitWait
+    }
+    if (to === 'ready' || to === 'triage') delete task.holder
+    if (to !== 'in_review') delete task.review
+  }
+
+  const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
+    const from = task.lane
+    leaveLane(task, lane)
+    task.lane = lane
+    if (at === undefined) {
+      task.order = from === lane ? task.order : lastOrder(index, lane, task.id)
+      return
+    }
+    const others = index.rows
+      .filter((row) => row.lane === lane && row.id !== task.id && !row.archived)
+      .map((row) => row.order)
+      .sort((a, b) => a - b)
+    task.order = orderAt(others, at)
+  }
+
+  // Spreads a lane's orders out again once midpoints stop separating them.
+  const respace = async (store: BoardStore, index: BoardIndex, lane: Lane, commits: Commit[]) => {
+    const rows = index.rows.filter((row) => row.lane === lane).sort((a, b) => a.order - b.order)
+    if (!ordersTooClose(rows.map((row) => row.order))) return
+    const tasks = await store.readTasks(rows.map((row) => row.id))
+    for (const [i, task] of tasks.entries()) {
+      const before = structuredClone(task)
+      task.order = (i + 1) * 1024
+      await save(store, index, commits, before, task)
+    }
+  }
+
+  return {
+    now: deps.now,
+
+    /** Remembers a workspace of the project to start the board's chats from. */
+    async rememberHome(root: string, workspaceId: string, prefer: boolean): Promise<void> {
+      await lock(root, async () => {
+        const store = storeFor(root)
+        const index = await store.readIndex()
+        if (index.homeWorkspaceId === workspaceId) return
+        if (index.homeWorkspaceId && !prefer) return
+        index.homeWorkspaceId = workspaceId
+        await store.writeIndex(index)
+      })
+    },
+
+    async readIndex(root: string): Promise<BoardIndex> {
+      return storeFor(root).readIndex()
+    },
+
+    async list(root: string, filter: ListFilter = {}): Promise<TaskRow[]> {
+      const index = await storeFor(root).readIndex()
+      const text = filter.text?.trim().toLowerCase()
+      return index.rows
+        .filter((row) => filter.includeArchived || !row.archived)
+        .filter((row) => !filter.lane || row.lane === filter.lane)
+        .filter((row) => !filter.featureId || row.featureId === filter.featureId)
+        .filter((row) => !text || row.title.toLowerCase().includes(text) || row.id === text)
+        .sort((a, b) => laneRank(a.lane) - laneRank(b.lane) || a.order - b.order)
+    },
+
+    async get(root: string, id: string): Promise<Task> {
+      const store = storeFor(root)
+      return loadTask(store, await store.readIndex(), id)
+    },
+
+    async add(root: string, input: AddInput, actor: Actor, info: { ownChat: boolean; model?: string } = { ownChat: false }) {
+      return change(root, async (store, index, commits) => {
+        const lane = input.lane ?? 'triage'
+        const allowed: readonly Lane[] = actor.kind === 'agent' ? ['triage', 'in_progress'] : ['triage', 'ready', 'in_progress']
+        if (!allowed.includes(lane)) {
+          throw new OpError(
+            'not_allowed',
+            actor.kind === 'agent'
+              ? 'An agent adds a task to Triage, or to In progress when it is doing the work itself. Ready is the owner’s choice.'
+              : 'A new task goes to Triage, Ready or In progress.',
+          )
+        }
+        const now = deps.now()
+        const task: Task = {
+          id: `t${index.nextTask}`,
+          title: input.title,
+          body: input.body ?? '',
+          lane,
+          order: lastOrder(index, lane),
+          links: (input.links ?? []).map((link) => ({ ...link, addedAt: now })),
+          log: [],
+          archived: false,
+          createdAt: now,
+          updatedAt: now,
+        }
+        index.nextTask += 1
+        if (input.feature) task.featureId = await featureFor(store, index, input.feature)
+        if (input.cli) task.cli = input.cli
+        if (input.model) task.model = input.model
+        if (lane === 'in_progress' && actor.kind === 'agent') task.holder = holderFor(actor.caller, info)
+        note(task, whoOf(actor), `Added to ${LANE_TITLES[lane]}.`)
+        await save(store, index, commits, null, task)
+        return task
+      })
+    },
+
+    async edit(root: string, id: string, input: EditInput, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const before = structuredClone(task)
+        if (input.title !== undefined) task.title = input.title
+        if (input.body !== undefined) task.body = input.body
+        if (input.feature === null) delete task.featureId
+        else if (input.feature !== undefined) task.featureId = await featureFor(store, index, input.feature)
+        if (input.title !== undefined && input.title !== before.title) note(task, whoOf(actor), 'Renamed the task.')
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** The owner moves a task to a lane, at a place in it (0 is the top). */
+    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane === 'done' && lane !== 'done') {
+          throw new OpError('not_allowed', 'Done is final. Add a new task for a fix after Done.')
+        }
+        const before = structuredClone(task)
+        moveTo(index, task, lane, at)
+        if (before.lane !== lane) note(task, whoOf(actor), `Moved to ${LANE_TITLES[lane]}.`)
+        await save(store, index, commits, before, task)
+        await respace(store, index, lane, commits)
+        return task
+      })
+    },
+
+    async take(root: string, id: string | undefined, caller: Caller, info: { ownChat: boolean; model?: string }): Promise<TakeResult> {
+      return change(root, async (store, index, commits) => {
+        const holder = holderFor(caller, info)
+        const now = deps.now()
+        let task: Task
+        if (id) {
+          task = await loadTask(store, index, id)
+          if (task.holder?.agentId === holder.agentId && task.lane !== 'done') return { task, already: true }
+          if (task.archived) throw new OpError('conflict', `Task ${id} is archived.`)
+          if (task.lane !== 'ready') {
+            const held = task.holder ? ' and another agent holds it' : ''
+            throw new OpError(
+              'conflict',
+              `Task ${id} is in ${LANE_TITLES[task.lane]}${held}. Only a Ready task can be taken.`,
+            )
+          }
+        } else {
+          const next = index.rows
+            .filter((row) => row.lane === 'ready' && !row.archived && !row.holder)
+            .filter((row) => startIsDue(row.start, now) && !launchIsActive(row, now))
+            .sort((a, b) => a.order - b.order)[0]
+          if (!next) return null
+          task = await loadTask(store, index, next.id)
+        }
+        const before = structuredClone(task)
+        moveTo(index, task, 'in_progress')
+        task.holder = holder
+        delete task.start
+        note(task, { kind: 'agent', workspaceId: holder.workspaceId, agentId: holder.agentId, ...(holder.cliId ? { cliId: holder.cliId } : {}) }, 'Took the task.')
+        await save(store, index, commits, before, task)
+        return { task, already: false }
+      })
+    },
+
+    /** Records the chat the launcher started for a task as its holder. */
+    async assignLaunched(root: string, id: string, holder: Holder, commandId: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.launch?.commandId !== commandId) return null
+        if (task.lane !== 'ready' || task.holder || task.archived) return null
+        const before = structuredClone(task)
+        moveTo(index, task, 'in_progress')
+        task.holder = holder
+        delete task.start
+        note(task, { kind: 'engine' }, 'Started a chat for this task.')
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Marks a Ready task as having a chat on its way, before the chat is started. */
+    async markLaunching(root: string, id: string, commandId: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const now = deps.now()
+        if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task, now)) return null
+        if (task.launch?.failed) return null
+        const before = structuredClone(task)
+        task.launch = { at: now, commandId }
+        delete task.limitWait
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async launchFailed(root: string, id: string, commandId: string, message: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.launch?.commandId !== commandId) return null
+        const before = structuredClone(task)
+        task.launch = { ...task.launch, failed: message }
+        note(task, { kind: 'engine' }, `The chat for this task could not be started: ${message} Move the task to Ready again to try once more.`)
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async note(root: string, id: string, text: string, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const before = structuredClone(task)
+        note(task, whoOf(actor), text)
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async link(root: string, id: string, link: { kind: LinkKind; url: string; title?: string }, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const before = structuredClone(task)
+        const existing = task.links.find((known) => normaliseUrl(known.url) === normaliseUrl(link.url))
+        if (existing) {
+          existing.kind = link.kind
+          if (link.title) existing.title = link.title
+        } else {
+          if (task.links.length >= LIMITS.links) {
+            throw new OpError('invalid', `A task keeps at most ${LIMITS.links} links.`)
+          }
+          const added: Link = { kind: link.kind, url: link.url.trim(), addedAt: deps.now() }
+          if (link.title) added.title = link.title
+          task.links.push(added)
+          if (link.kind === 'pull_request') note(task, whoOf(actor), `Linked the pull request ${added.url}.`)
+        }
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** An agent asks the owner to look at a task, in one line. */
+    async review(root: string, id: string, request: string, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
+        if (actor.kind === 'agent' && task.holder && task.holder.agentId !== actor.caller.agentId) {
+          throw new OpError('not_allowed', `Another agent holds task ${id}. Only the agent that holds it can send it to review.`)
+        }
+        const before = structuredClone(task)
+        moveTo(index, task, 'in_review')
+        task.review = request
+        note(task, whoOf(actor), `Asked for review: ${request}`)
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /**
+     * The owner sends a task back from review with a note. A task that a chat
+     * holds goes back to In progress, for that chat; one that nobody holds
+     * goes back to Ready.
+     */
+    async sendBack(root: string, id: string, text: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
+        const before = structuredClone(task)
+        moveTo(index, task, task.holder ? 'in_progress' : 'ready')
+        note(task, { kind: 'owner' }, text)
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async archive(root: string, id: string, archived: boolean, actor: Actor) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.archived === archived) return task
+        const before = structuredClone(task)
+        task.archived = archived
+        if (archived) {
+          delete task.launch
+          delete task.limitWait
+        }
+        note(task, whoOf(actor), archived ? 'Archived the task.' : 'Brought the task back from the archive.')
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async setStart(root: string, id: string, start: StartRule | null) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done.`)
+        const before = structuredClone(task)
+        // A new rule never keeps the old schedule: the launcher removes the
+        // old one-time scheduled agent and makes one for the new time.
+        if (start === null) delete task.start
+        else task.start = start.kind === 'at' ? { kind: 'at', at: start.at } : { kind: 'reset', after: start.after }
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Records the one-time scheduled agent that starts a task at its time. */
+    async setScheduleId(root: string, id: string, at: number, scheduleId: string | undefined) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        // Only for the time the schedule was made for: a rule changed since
+        // then is the launcher's to schedule again.
+        if (task.start?.kind !== 'at' || task.start.at !== at) return null
+        if (task.start.scheduleId === scheduleId) return task
+        const before = structuredClone(task)
+        task.start = scheduleId ? { kind: 'at', at, scheduleId } : { kind: 'at', at }
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    async setAgent(root: string, id: string, cli: string | null, model: string | null) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const before = structuredClone(task)
+        if (cli) task.cli = cli
+        else delete task.cli
+        if (model) task.model = model
+        else delete task.model
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Records, or clears with null, that a task waits on a plan limit. */
+    async setLimitWait(root: string, id: string, wait: Task['limitWait'] | null) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const same = JSON.stringify(task.limitWait ?? null) === JSON.stringify(wait)
+        if (same) return task
+        const before = structuredClone(task)
+        if (wait) task.limitWait = wait
+        else delete task.limitWait
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Moves every task that links this pull request to Done, and logs it. */
+    async markMerged(root: string, url: string) {
+      return change(root, async (store, index, commits) => {
+        const wanted = normaliseUrl(url)
+        const rows = index.rows.filter((row) => row.lane !== 'done' && row.pullRequests.includes(wanted))
+        const moved: Task[] = []
+        for (const row of rows) {
+          const task = await store.readTask(row.id)
+          if (!task) continue
+          const before = structuredClone(task)
+          moveTo(index, task, 'done')
+          note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
+          await save(store, index, commits, before, task)
+          moved.push(task)
+        }
+        return moved
+      })
+    },
+
+    async features(root: string): Promise<FeatureView[]> {
+      const store = storeFor(root)
+      const [index, features] = await Promise.all([store.readIndex(), store.readFeatures()])
+      return features
+        .map((feature) => {
+          const counts = emptyCounts()
+          for (const row of index.rows) {
+            if (row.featureId === feature.id && !row.archived) counts[row.lane] += 1
+          }
+          const total = Object.values(counts).reduce((sum, value) => sum + value, 0)
+          return { ...feature, counts, total }
+        })
+        .sort((a, b) => a.createdAt - b.createdAt)
+    },
+
+    async addFeature(root: string, name: string, body: string): Promise<Feature> {
+      return change(root, async (store, index) => {
+        if (index.features.some((feature) => feature.name.toLowerCase() === name.trim().toLowerCase())) {
+          throw new OpError('conflict', `There is already a feature named ${name.trim()}.`)
+        }
+        const id = await featureFor(store, index, name)
+        await store.writeIndex(index)
+        const feature = (await store.readFeature(id)) as Feature
+        if (body) {
+          feature.body = body
+          await store.writeFeature(feature)
+        }
+        return feature
+      })
+    },
+
+    async editFeature(root: string, id: string, input: { name?: string; body?: string; archived?: boolean }): Promise<Feature> {
+      return change(root, async (store, index) => {
+        const feature = await store.readFeature(id)
+        const row = index.features.find((known) => known.id === id)
+        if (!feature || !row) throw new OpError('not_found', `There is no feature ${id} on this board.`)
+        if (input.name !== undefined) {
+          const clash = index.features.find((known) => known.id !== id && known.name.toLowerCase() === input.name?.toLowerCase())
+          if (clash) throw new OpError('conflict', `There is already a feature named ${input.name}.`)
+          feature.name = input.name
+          row.name = input.name
+        }
+        if (input.body !== undefined) feature.body = input.body
+        if (input.archived !== undefined) {
+          feature.archived = input.archived
+          row.archived = input.archived
+        }
+        feature.updatedAt = deps.now()
+        await store.writeFeature(feature)
+        await store.writeIndex(index)
+        return feature
+      })
+    },
+
+    async settings(root: string): Promise<BoardSettings> {
+      return storeFor(root).readSettings()
+    },
+
+    async setSettings(root: string, patch: Partial<BoardSettings> & { cli?: string | null; model?: string | null }) {
+      return lock(root, async () => {
+        const store = storeFor(root)
+        const settings = await store.readSettings()
+        if (patch.pickUpReady !== undefined) settings.pickUpReady = patch.pickUpReady
+        if (patch.maxAgents !== undefined) {
+          if (!Number.isInteger(patch.maxAgents) || patch.maxAgents < 1 || patch.maxAgents > MAX_AGENTS_LIMIT) {
+            throw new OpError('invalid', `The number of agents at once is a whole number from 1 to ${MAX_AGENTS_LIMIT}.`)
+          }
+          settings.maxAgents = patch.maxAgents
+        }
+        if (patch.cli === null) delete settings.cli
+        else if (patch.cli !== undefined) settings.cli = patch.cli
+        if (patch.model === null) delete settings.model
+        else if (patch.model !== undefined) settings.model = patch.model
+        await store.writeSettings(settings)
+        return settings
+      })
+    },
+  }
+}
+
+function laneRank(lane: Lane): number {
+  return ['triage', 'ready', 'in_progress', 'in_review', 'done'].indexOf(lane)
+}

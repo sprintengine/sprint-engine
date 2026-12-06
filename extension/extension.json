@@ -9,7 +9,7 @@
   "tier": "worker",
   "name": "Sprint Engine",
   "description": "Sprint Engine, an extension for BuildDog.",
-  "permissions": ["tools:contribute", "workspace:read"],
+  "permissions": ["tools:contribute", "workspace:read", "storage:own"],
   "main": "src/main.ts",
   "contributes": {
     "mcpTools": [
