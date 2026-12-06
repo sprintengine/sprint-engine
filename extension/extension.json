@@ -11,10 +11,13 @@
   "description": "A task board with five lanes that agents keep up to date themselves, and that starts agents on the tasks you mark Ready.",
   "permissions": [
     "tools:contribute",
+    "storage:own",
     "workspace:read",
-    "storage:own"
+    "conversation:own",
+    "schedules:own"
   ],
   "main": "src/main.ts",
+  "background": true,
   "contributes": {
     "mcpTools": [
       {

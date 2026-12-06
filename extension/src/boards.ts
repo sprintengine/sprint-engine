@@ -2,13 +2,22 @@
 //
 // A board belongs to a project. A call names a workspace (a surface passes the
 // one it was opened in, and a tool call's metadata carries the calling chat's),
-// and BuildDog's workspace context answers that workspace's project folder.
-// For a worktree it answers the project's main checkout, so a chat started in
-// a worktree works on the same board as the person's own checkout.
+// and BuildDog's workspace context answers that workspace's folder. A chat
+// started in a worktree works on the same board as the person's own checkout.
+//
+// The SDK does not say which project a workspace belongs to, and a worktree's
+// workspace may report the worktree's own folder. BuildDog's storage keeps one
+// store per project whichever checkout asks, so the board must name the
+// project the same way, or the board's lock would not cover two chats in two
+// checkouts of one project. `projectRootOf` follows a worktree's `.git` file
+// to its main checkout, as BuildDog does for its store.
 //
 // The extension also keeps, in its global store, the list of boards it has
 // seen, so that a merged pull request and the start-up check can reach every
 // board without a window open.
+
+import { lstatSync, readFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import type { ModuleStorageService, WorkspaceContextService } from '@builddog/extension-sdk'
 
@@ -27,7 +36,26 @@ export type Boards = {
   workspaceFor(root: string, hint: string | undefined): Promise<string | null>
 }
 
-export function createBoards(storage: ModuleStorageService, workspaces: WorkspaceContextService | undefined): Boards {
+/** The main checkout of the project a folder is in: the folder itself unless it is a git worktree. */
+export function projectRootOf(folder: string): string {
+  const gitPath = join(folder, '.git')
+  try {
+    if (!lstatSync(gitPath).isFile()) return folder
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(gitPath, 'utf8'))
+    if (!pointer?.[1]) return folder
+    const gitDir = resolve(folder, pointer[1])
+    const common = resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim())
+    return basename(common) === '.git' ? dirname(common) : common
+  } catch {
+    return folder
+  }
+}
+
+export function createBoards(
+  storage: ModuleStorageService,
+  workspaces: WorkspaceContextService | undefined,
+  projectOf: (folder: string) => string = projectRootOf,
+): Boards {
   let known: Set<string> | null = null
 
   const load = async (): Promise<Set<string>> => {
@@ -58,8 +86,9 @@ export function createBoards(storage: ModuleStorageService, workspaces: Workspac
       throw new OpError('unavailable', 'BuildDog does not know that workspace yet. Try again in a moment.')
     }
     if (!view.folderPath) throw new OpError('not_allowed', 'This workspace has no project folder, so it has no board.')
-    await remember(view.folderPath)
-    return view.folderPath
+    const root = projectOf(view.folderPath)
+    await remember(root)
+    return root
   }
 
   return {
@@ -67,7 +96,7 @@ export function createBoards(storage: ModuleStorageService, workspaces: Workspac
     async rootForCall(workspaceId) {
       if (workspaceId) return rootFor(workspaceId)
       const open = await context().list()
-      const roots = [...new Set(open.map((entry) => entry.folderPath).filter((path): path is string => !!path))]
+      const roots = [...new Set(open.map((entry) => entry.folderPath).filter((path): path is string => !!path).map(projectOf))]
       if (roots.length === 1) {
         await remember(roots[0] as string)
         return roots[0] as string
@@ -84,10 +113,12 @@ export function createBoards(storage: ModuleStorageService, workspaces: Workspac
       const service = context()
       if (hint) {
         const view = await service.get(hint)
-        if (view?.folderPath === root) return hint
+        if (view?.folderPath && projectOf(view.folderPath) === root) return hint
       }
       const open = await service.list()
-      return open.find((entry) => entry.folderPath === root)?.id ?? null
+      // The main checkout's own workspace first, then any worktree of it.
+      const exact = open.find((entry) => entry.folderPath === root)
+      return exact?.id ?? open.find((entry) => entry.folderPath && projectOf(entry.folderPath) === root)?.id ?? null
     },
   }
 }
