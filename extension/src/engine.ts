@@ -631,7 +631,7 @@ export function createEngine(deps: EngineDeps) {
       return storeFor(root).readSettings()
     },
 
-    async setSettings(root: string, patch: Partial<BoardSettings> & { cli?: string | null; model?: string | null }) {
+    async setSettings(root: string, patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
       return lock(root, async () => {
         const store = storeFor(root)
         const settings = await store.readSettings()

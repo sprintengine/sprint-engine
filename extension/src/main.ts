@@ -22,6 +22,7 @@ import {
 import { createBoards } from './boards'
 import { createEngine } from './engine'
 import { createLauncher, type Launcher } from './launcher'
+import { createMethods } from './methods'
 import { createSources, type LimitSource, type PullRequestSource } from './sources'
 import { createTools } from './tools'
 
@@ -68,6 +69,10 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
       chatInfo: (agentId) => board.chatInfo(agentId),
       beforeTake: (root, id) => board.beforeTake(root, id),
     }),
+  )
+
+  studio.registerMethods(
+    createMethods({ engine, boards, launcher: board, limits: sources.limits, now, emit: (topic, payload) => studio.emit(topic, payload) }),
   )
 
   // Everything below is the worker's own background work: the queue, the

@@ -1,0 +1,146 @@
+// The worker's methods, called the way a surface calls them, and the plain
+// panel that reads the board through them.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createFakeFrameHost } from '@builddog/extension-sdk/testing'
+
+import type { BoardView } from '../extension/src/methods'
+import { asideOf, loadBoard } from '../extension/src/panel'
+import { ROOT, setup } from './harness'
+import { manifest } from './manifest'
+
+const ws = { workspaceId: 'ws-app' }
+
+test('a surface reads the board as lanes, features, settings and the number of running chats', async () => {
+  const { fake } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A', feature: 'Search' })
+  await fake.methods.operate('task.add', { ...ws, title: 'B', lane: 'ready' })
+  const answer = await fake.methods.read('board.get', ws)
+  assert.ok(answer.ok)
+  const view = answer.result as BoardView
+  assert.deepEqual(view.lanes.map((lane) => [lane.title, lane.tasks.length]), [
+    ['Triage', 1],
+    ['Ready', 1],
+    ['In progress', 0],
+    ['In review', 0],
+    ['Done', 0],
+  ])
+  assert.equal(view.features[0]?.name, 'Search')
+  assert.equal(view.features[0]?.counts.triage, 1)
+  assert.deepEqual(view.settings, { pickUpReady: false, maxAgents: 3 })
+  assert.equal(view.running, 0)
+  assert.deepEqual(view.limitClis, ['claude-code', 'codex'])
+  assert.deepEqual(fake.undeclared, [])
+})
+
+test('moving, editing, archiving and noting a task', async () => {
+  const { fake, engine } = await setup()
+  for (const title of ['A', 'B']) await fake.methods.operate('task.add', { ...ws, title })
+  assert.ok((await fake.methods.operate('task.move', { ...ws, id: 't2', lane: 'triage', index: 0 })).ok)
+  assert.deepEqual((await engine.list(ROOT)).map((row) => row.title), ['B', 'A'])
+  assert.ok((await fake.methods.operate('task.edit', { ...ws, id: 't1', title: 'A, renamed', body: 'More words.', feature: 'Billing' })).ok)
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.title, 'A, renamed')
+  assert.equal(task.body, 'More words.')
+  assert.ok(task.featureId)
+  assert.ok((await fake.methods.operate('task.edit', { ...ws, id: 't1', feature: null })).ok)
+  assert.equal((await engine.get(ROOT, 't1')).featureId, undefined)
+  assert.ok((await fake.methods.operate('task.note', { ...ws, id: 't1', text: 'Keep it short.' })).ok)
+  assert.ok((await fake.methods.operate('task.archive', { ...ws, id: 't1', archived: true })).ok)
+  assert.equal((await engine.list(ROOT)).length, 1)
+})
+
+test('refusals come back as answers with a code and a sentence', async () => {
+  const { fake } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'done' })
+  const final = await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'ready' })
+  assert.equal(final.ok, false)
+  assert.equal(!final.ok && final.code, 'not_allowed')
+  const missing = await fake.methods.read('task.get', { ...ws, id: 't9' })
+  assert.equal(!missing.ok && missing.code, 'not_found')
+  const invalid = await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'doing' })
+  assert.equal(!invalid.ok && invalid.code, 'invalid_params')
+  const extra = await fake.methods.operate('task.add', { ...ws, title: 'A', colour: 'red' })
+  assert.equal(!extra.ok && extra.code, 'invalid_params')
+  const noWorkspace = await fake.methods.read('board.get', {})
+  assert.equal(!noWorkspace.ok && noWorkspace.code, 'invalid_params')
+})
+
+test('a start time needs a CLI, and setting one schedules the task', async () => {
+  const { fake, settled } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
+  const at = Date.UTC(2026, 11, 8, 6, 30)
+  const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at } })
+  assert.equal(!refused.ok && refused.code, 'invalid')
+  assert.ok((await fake.methods.operate('task.set-agent', { ...ws, id: 't1', cli: 'codex', model: null })).ok)
+  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at } })).ok)
+  await settled()
+  assert.equal(fake.services.scheduledAgents.all()[0]?.schedule.once, at)
+  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: null })).ok)
+  await settled()
+  assert.equal(fake.services.scheduledAgents.all().length, 0)
+})
+
+test('turning pick-up on starts the tasks already in Ready', async () => {
+  const { fake, settled, chats } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
+  await settled()
+  assert.equal(chats().length, 0)
+  const answer = await fake.methods.operate('settings.set', { ...ws, pickUpReady: true, maxAgents: 2 })
+  assert.ok(answer.ok)
+  await settled()
+  assert.equal(chats().length, 1)
+  const bad = await fake.methods.operate('settings.set', { ...ws, maxAgents: 99 })
+  assert.equal(!bad.ok && bad.code, 'invalid_params')
+})
+
+test('send back answers whether the note reached the chat', async () => {
+  const { fake, settled, chats } = await setup()
+  await fake.methods.operate('settings.set', { ...ws, pickUpReady: true })
+  await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
+  await settled()
+  const chat = chats()[0]?.summary
+  assert.ok(chat)
+  await fake.tools.call('sprint_review', { id: 't1', request: 'Which?' }, { kind: 'studio-agent', ...chat, verified: true })
+  const answer = await fake.methods.operate('task.send-back', { ...ws, id: 't1', note: 'The first.' })
+  assert.ok(answer.ok)
+  assert.equal((answer.result as { delivered: boolean }).delivered, true)
+})
+
+test('features can be added, renamed and archived', async () => {
+  const { fake } = await setup()
+  const added = await fake.methods.operate('feature.add', { ...ws, name: 'Search', body: 'Find things.' })
+  assert.ok(added.ok)
+  const id = (added.result as { id: string }).id
+  assert.ok((await fake.methods.operate('feature.edit', { ...ws, id, name: 'Find', archived: true })).ok)
+  const list = await fake.methods.read('feature.list', ws)
+  assert.ok(list.ok)
+  assert.deepEqual((list.result as Array<{ name: string; archived: boolean }>).map((f) => [f.name, f.archived]), [['Find', true]])
+  const clash = await fake.methods.operate('feature.add', { ...ws, name: 'find' })
+  assert.equal(!clash.ok && clash.code, 'conflict')
+})
+
+test('every change is pushed to surfaces as board.changed', async () => {
+  const { fake } = await setup()
+  const before = fake.emitted.length
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  await fake.methods.operate('settings.set', { ...ws, maxAgents: 2 })
+  const topics = fake.emitted.slice(before).map((event) => event.topic)
+  assert.ok(topics.length >= 2)
+  assert.ok(topics.every((topic) => topic === 'board.changed'))
+})
+
+test('the plain panel reads the board through the worker', async () => {
+  const { fake } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  const frame = createFakeFrameHost({ manifest, main: fake })
+  const answer = await loadBoard(frame.studio({ point: 'panels', id: 'board', workspaceId: 'ws-app' }))
+  assert.ok(answer?.ok)
+  assert.equal(answer.result.lanes[0]?.tasks[0]?.title, 'A')
+  assert.equal(await loadBoard(frame.studio({ point: 'panels', id: 'board' })), null)
+  assert.deepEqual(frame.undeclared, [])
+  assert.equal(asideOf({ id: 't1', title: 'A', lane: 'in_review', order: 1, archived: false, pullRequests: [], updatedAt: 0, review: 'Which?', holder: { workspaceId: 'w', agentId: 'a', cliId: 'codex', ownChat: true } }), 'codex · Which?')
+})
