@@ -8,26 +8,233 @@
   },
   "tier": "worker",
   "name": "Sprint Engine",
-  "description": "Sprint Engine, an extension for BuildDog.",
-  "permissions": ["tools:contribute", "workspace:read", "storage:own"],
+  "description": "A task board with five lanes that agents keep up to date themselves, and that starts agents on the tasks you mark Ready.",
+  "permissions": [
+    "tools:contribute",
+    "workspace:read",
+    "storage:own"
+  ],
   "main": "src/main.ts",
   "contributes": {
     "mcpTools": [
       {
-        "name": "sprint_engine_word_count",
-        "description": "Count the words, lines and characters in a piece of text.",
+        "name": "sprint_list",
+        "description": "List the tasks on this project's board as short rows: id, title, lane, feature, who holds it and any review request. Use it to see what is already on the board before you add a task, or to find the id of a task you were told about. It never returns task bodies, so it is cheap; call sprint_get to read one task. Done and archived tasks are left out unless you ask for the done lane or set includeDone.",
         "access": "read",
         "inputSchema": {
           "type": "object",
-          "properties": { "text": { "type": "string", "description": "The text to count." } },
-          "required": ["text"]
+          "properties": {
+            "lane": {
+              "type": "string",
+              "enum": [
+                "triage",
+                "ready",
+                "in_progress",
+                "in_review",
+                "done"
+              ],
+              "description": "Only the tasks in this lane."
+            },
+            "feature": {
+              "type": "string",
+              "description": "Only the tasks of this feature, by id or name."
+            },
+            "text": {
+              "type": "string",
+              "description": "Only the tasks whose title contains this text."
+            },
+            "includeDone": {
+              "type": "boolean",
+              "description": "Also list the tasks in Done."
+            }
+          },
+          "additionalProperties": false
         }
       },
       {
-        "name": "sprint_engine_open_workspaces",
-        "description": "List the workspaces open in BuildDog, with the folder each one works in.",
+        "name": "sprint_get",
+        "description": "Read one task in full: its Markdown body, its links, the log of notes, the chat that holds it and any review request. Read it before you start work on a task, and again when you come back to one, because the owner may have left you a note in the log.",
         "access": "read",
-        "inputSchema": { "type": "object", "properties": {} }
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The task id, such as \"t12\"."
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sprint_add",
+        "description": "Record a task on the board. Use it when you notice work worth doing later, which goes to Triage for the owner to decide on, or when you start work that is not on the board yet: set lane to in_progress and this chat holds the new task. Only the title is required. Call sprint_list first so that you do not add a task that is already there.",
+        "access": "operate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "A short title that says what the work is."
+            },
+            "body": {
+              "type": "string",
+              "description": "What the work is and why, in Markdown."
+            },
+            "feature": {
+              "type": "string",
+              "description": "The feature this task belongs to, by id or name. A new name makes a new feature."
+            },
+            "lane": {
+              "type": "string",
+              "enum": [
+                "triage",
+                "in_progress"
+              ],
+              "description": "triage (the default) for an idea, or in_progress for work this chat is doing now."
+            },
+            "links": {
+              "type": "array",
+              "description": "Links to attach at once.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "pull_request",
+                      "mockup",
+                      "chat",
+                      "other"
+                    ]
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "url"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sprint_take",
+        "description": "Take a Ready task, so that this chat holds it and it moves to In progress. Name the task with id, or leave id out to take the next Ready task in the owner's order. Taking is atomic: when another agent took the task first you are told so, and you should not work on it. Call this before you start work on a task from the board. It answers with the task in full.",
+        "access": "operate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The task id, such as \"t12\"."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sprint_note",
+        "description": "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log only grows, so keep each note short.",
+        "access": "operate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The task id, such as \"t12\"."
+            },
+            "text": {
+              "type": "string",
+              "description": "The note, in a few plain sentences."
+            }
+          },
+          "required": [
+            "id",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sprint_link",
+        "description": "Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges.",
+        "access": "operate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The task id, such as \"t12\"."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pull_request",
+                "mockup",
+                "chat",
+                "other"
+              ]
+            },
+            "url": {
+              "type": "string",
+              "description": "The full address."
+            },
+            "title": {
+              "type": "string",
+              "description": "A short title for the link."
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sprint_review",
+        "description": "Move a task to In review and ask the owner one thing about it, in one line. Use it only when the owner must look at something or decide something before the work can go on: a design choice, an unclear requirement, a result to approve. Do not use it for a pull request that only needs the usual review; a task whose pull request is open stays In progress.",
+        "access": "operate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The task id, such as \"t12\"."
+            },
+            "request": {
+              "type": "string",
+              "description": "One line that says what you ask the owner."
+            }
+          },
+          "required": [
+            "id",
+            "request"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "skills": [
+      {
+        "id": "sprint-engine",
+        "path": "skills/sprint-engine"
       }
     ]
   }
