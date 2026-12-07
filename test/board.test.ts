@@ -382,14 +382,14 @@ test('a Triage card names its feature while every feature shows, and marks a moc
 test('a Ready card shows its agent and when it starts or why it waits', () => {
   assert.deepEqual(footer('t4').slice(0, 2), [
     { kind: 'agent', cli: 'claude-code', model: 'claude-opus-5-5' },
-    { kind: 'text', text: 'Starts with the next free agent' },
+    { kind: 'text', text: 'Waits for a free agent' },
   ])
   // A task with no CLI of its own runs on the board's.
   assert.deepEqual(footer('t5').slice(0, 2), [
     { kind: 'agent', cli: 'claude-code' },
-    { kind: 'text', text: 'Starts tomorrow at 9:00' },
+    { kind: 'text', text: 'Starts at 9:00 tomorrow' },
   ])
-  assert.deepEqual(footer('t6')[1], { kind: 'text', text: 'Waits for the limit to reset today at 12:00' })
+  assert.deepEqual(footer('t6')[1], { kind: 'text', text: 'Waits until 12:00 today' })
   // A chat that could not start says why on the card's supporting line.
   assert.match(supportingLine(rowOf('t7')) ?? '', /^The chat for this task could not be started/)
   assert.equal(footer('t7').find((part) => part.kind === 'text'), undefined)
@@ -437,10 +437,10 @@ test('the merged mark is for a pull request whose merge BuildDog reported, not f
   assert.equal((footerOf(done({ pullRequests: [merged, open] }), context)[0] as { label: string }).label, 'Pull request #900')
 })
 
-test('a moment reads as today, tomorrow or a date', () => {
-  assert.equal(momentWords(new Date(2026, 11, 7, 22, 0).getTime(), NOW, 'en-GB'), 'today at 22:00')
-  assert.equal(momentWords(new Date(2026, 11, 8, 9, 5).getTime(), NOW, 'en-GB'), 'tomorrow at 9:05')
-  assert.equal(momentWords(new Date(2026, 11, 12, 9, 0).getTime(), NOW, 'en-GB'), 'on 12 Dec at 9:00')
+test('a moment reads time first: today, tomorrow or a date', () => {
+  assert.equal(momentWords(new Date(2026, 11, 7, 22, 0).getTime(), NOW, 'en-GB'), '22:00 today')
+  assert.equal(momentWords(new Date(2026, 11, 8, 9, 5).getTime(), NOW, 'en-GB'), '9:05 tomorrow')
+  assert.equal(momentWords(new Date(2026, 11, 12, 9, 0).getTime(), NOW, 'en-GB'), '9:00 on 12 Dec')
 })
 
 test('the sample board draws every kind of card as BuildDog would, with no warnings', async () => {
@@ -587,4 +587,26 @@ test('a card moved into Done goes on top, and a drop in a cut lane lands beside 
   assert.deepEqual(moveCalls(view)[1], { id: 't2', lane: 'done', index: undefined })
   assert.deepEqual(cardsIn(view, 'done'), ['T2', 'Finished'])
   await view.unmount()
+})
+
+test('every footer sentence fits a narrow lane, time first', () => {
+  // A narrow lane leaves about 28 characters for a footer's words beside the
+  // agent's mark and the time in the lane, and a 12-hour clock adds three.
+  const at = (days: number, hour: number, minute: number) => new Date(2026, 11, 7 + days, hour, minute).getTime()
+  const rows: TaskRow[] = [
+    { ...rowOf('t4'), mockup: undefined },
+    { ...rowOf('t4'), start: { kind: 'at', at: at(5, 12, 45) } },
+    { ...rowOf('t4'), start: { kind: 'reset', after: at(1, 12, 45) } },
+    { ...rowOf('t4'), limitWait: { cli: 'codex', until: at(5, 12, 45), since: NOW } },
+    { ...rowOf('t4'), limitWait: { cli: 'codex', until: null, since: NOW } },
+    { ...rowOf('t4'), launch: { at: NOW, commandId: 'c1' } },
+  ]
+  for (const [locale, budget] of [['en-GB', 28], ['en-US', 31]] as const) {
+    for (const row of rows) {
+      const words = footerOf(row, { ...context, locale }).find((part) => part.kind === 'text') as { text: string } | undefined
+      assert.ok(words, `${row.id} has words`)
+      assert.ok(words.text.length <= budget, `"${words.text}" is ${words.text.length} characters`)
+      assert.match(words.text, /^(Starts at|Waits until) \d|^Waits for|^Starting/)
+    }
+  }
 })

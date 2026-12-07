@@ -202,7 +202,10 @@ function agentOf(row: TaskRow, settings: BoardView['settings']): { cli: string; 
   return null
 }
 
-/** A moment in words: "today at 14:00", "tomorrow at 9:00", or "on 12 Dec at 9:00". */
+/**
+ * A moment in words, time first, so that a footer cut short keeps the part
+ * that matters: "9:00 today", "9:00 tomorrow" or "9:00 on 12 Dec".
+ */
 export function momentWords(at: number, now: number, locale: string): string {
   const time = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(at)
   const day = (value: number) => {
@@ -210,20 +213,22 @@ export function momentWords(at: number, now: number, locale: string): string {
     return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
   }
   const days = day(at) - day(now)
-  if (days === 0) return `today at ${time}`
-  if (days === 1) return `tomorrow at ${time}`
-  return `on ${new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }).format(at)} at ${time}`
+  if (days === 0) return `${time} today`
+  if (days === 1) return `${time} tomorrow`
+  return `${time} on ${new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }).format(at)}`
 }
 
 /** What the card says about when the task starts or why it waits, if anything. */
 function waitingWords(row: TaskRow, context: CardContext): string | null {
+  // A footer is one line in a narrow lane: each sentence is short, and puts
+  // the time first.
   const when = (at: number) => momentWords(at, context.now, context.locale)
-  if (row.limitWait) return row.limitWait.until ? `Waits for the limit to reset ${when(row.limitWait.until)}` : 'Waits for the limit to reset'
+  if (row.limitWait) return row.limitWait.until ? `Waits until ${when(row.limitWait.until)}` : 'Waits for its plan limit'
   if (row.lane !== 'ready' || row.holder) return null
   if (row.launch && !row.launch.failed) return 'Starting a chat'
-  if (row.start?.kind === 'at') return `Starts ${when(row.start.at)}`
-  if (row.start?.kind === 'reset') return `Waits for the limit to reset ${when(row.start.after)}`
-  if (!row.launch && context.settings.pickUpReady) return 'Starts with the next free agent'
+  if (row.start?.kind === 'at') return `Starts at ${when(row.start.at)}`
+  if (row.start?.kind === 'reset') return `Waits until ${when(row.start.after)}`
+  if (!row.launch && context.settings.pickUpReady) return 'Waits for a free agent'
   return null
 }
 
