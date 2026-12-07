@@ -75,7 +75,7 @@ export type SprintMethods = {
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
   'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
-  /** Deletes an archived task for good. Only the owner's surfaces call methods. */
+  /** Deletes a task for good, archiving it first. Only the owner's surfaces call methods. */
   'task.delete': Op<{ id: string }, { id: string }>
   'task.note': Op<{ id: string; text: string }, Task>
   'task.link': Op<{ id: string; kind: string; url: string; title?: string }, Task>
@@ -88,6 +88,9 @@ export type SprintMethods = {
   'settings.get': Rd<object, BoardSettings>
   'settings.set': Op<{ pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }, BoardSettings>
 }
+
+/** How long a delete waits for the board to stop the chat of the task that it deletes (ms). */
+const STOP_WAIT_MS = 5_000
 
 export type MethodDeps = {
   engine: Engine
@@ -246,6 +249,17 @@ export function createMethods(deps: MethodDeps) {
     }, (root, params) => engine.archive(root, params.id, params.archived, { kind: 'owner' })),
 
     'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+      // A task that is not archived yet is archived first, which stops the
+      // chat that the board started for it. The delete waits a little for
+      // that stop, because the record is what names the chat to stop.
+      let task = await engine.get(root, params.id)
+      if (!task.archived) task = await engine.archive(root, params.id, true, { kind: 'owner' })
+      if (task.stopping?.length) {
+        launcher.pump(root)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([launcher.settled(), new Promise((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))])
+        clearTimeout(timer)
+      }
       const deleted = await engine.deleteArchived(root, params.id)
       changed(root)
       return deleted

@@ -156,6 +156,18 @@ export function moveCard(move: BoardMove): void {
   if (sent) send(sent)
 }
 
+/**
+ * A move from a menu: the task goes to the end of the lane, or to the top of
+ * Done, as a drag past the last card would put it. It takes the same path as
+ * a drag, so it is applied to the pending moves as they are now.
+ */
+export function moveTaskTo(id: string, lane: Lane): void {
+  const now = read(lanes)
+  const from = now ? LANES.find((each) => now[each].some((row) => row.id === id)) : undefined
+  if (!from || from === lane) return
+  moveCard({ cardId: id, fromLaneId: from, toLaneId: lane, index: Number.MAX_SAFE_INTEGER })
+}
+
 function send(move: PendingMove): void {
   moving = moving.then(async () => {
     // A move dropped after an earlier one was refused is never sent.

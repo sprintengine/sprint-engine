@@ -3,26 +3,39 @@
 // question while the task is In review, the body as Markdown, the links, and
 // the log of notes, newest first. BuildDog's drawer closes with its own close
 // button, Escape and a click on its scrim.
+//
+// The owner's less common actions are in a menu at the top of the drawer:
+// editing the title and the body, moving the task to another lane, archiving
+// it and deleting it. A task in review has its answer under the links: Done,
+// or Send back with a note.
 
 import {
   AgentIcon,
   Box,
+  Button,
   Callout,
+  Dialog,
   Drawer,
   Icon,
+  IconButton,
+  Input,
   Link,
   Markdown,
+  Menu,
+  MenuItem,
   RelativeTime,
   Row,
   Spinner,
   Stack,
   Text,
+  Textarea,
   read,
 } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from '../methods'
-import { oneLine, type TaskRow } from '../model'
+import { LANE_TITLES, LANES, LIMITS, oneLine, type Task, type TaskRow } from '../model'
 import {
+  BODY_EDIT_MAX,
   bodyToDraw,
   DRAWER_TITLE_MAX,
   hiddenLinkWords,
@@ -33,7 +46,30 @@ import {
   notesOf,
   REVIEW_MAX,
 } from './detail'
-import { closeTask, detail, detailError, focusChat, openTask } from './task-state'
+import {
+  archiveTask,
+  askDelete,
+  cancelEdit,
+  closeDelete,
+  closeTask,
+  confirmDelete,
+  deleting,
+  detail,
+  detailError,
+  editBody,
+  editing,
+  editTitle,
+  focusChat,
+  markDone,
+  moveTask,
+  openTask,
+  reply,
+  saveEdit,
+  sendBack,
+  startEdit,
+  writeReply,
+} from './task-state'
+import { CARD_LINE_MAX } from './view'
 
 function LinkRow({ part }: { part: LinkPart }) {
   const mark =
@@ -73,6 +109,92 @@ function NoteRow({ note }: { note: NotePart }) {
   )
 }
 
+/** The drawer's menu: the owner's less common actions on the task. */
+function TaskMenu({ task }: { task: Task }) {
+  const title = oneLine(task.title, DRAWER_TITLE_MAX) || task.id
+  if (task.archived) {
+    return (
+      <Menu label="Actions for this task">
+        <IconButton icon="more" label="Actions for this task" variant="ghost" />
+        <MenuItem label="Bring back from the archive" icon="refresh" onSelect={() => archiveTask(task.id, false)} />
+        <MenuItem label="Delete for good…" icon="delete" tone="danger" onSelect={() => askDelete(task.id, title)} />
+      </Menu>
+    )
+  }
+  return (
+    <Menu label="Actions for this task">
+      <IconButton icon="more" label="Actions for this task" variant="ghost" />
+      <MenuItem label="Edit the title and body" icon="edit" onSelect={() => startEdit(task.id, task.title, task.body)} />
+      {LANES.filter((lane) => lane !== task.lane).map((lane) => (
+        <MenuItem key={lane} label={`Move to ${LANE_TITLES[lane]}`} onSelect={() => moveTask(task.id, lane)} />
+      ))}
+      <MenuItem label="Archive" icon="lifecycle-archived" onSelect={() => archiveTask(task.id, true)} />
+      <MenuItem label="Delete…" icon="delete" tone="danger" onSelect={() => askDelete(task.id, title)} />
+    </Menu>
+  )
+}
+
+/** The form for the title and the body, in the body's place. A body too long for a Textarea keeps its text and is not edited here. */
+function EditForm({ task, draft }: { task: Task; draft: { title: string; body: string } }) {
+  const bodyEditable = task.body.length <= BODY_EDIT_MAX
+  const save = () => saveEdit(task.id, bodyEditable)
+  return (
+    <Stack gap="sm">
+      <Input label="Title" labelHidden maxLength={LIMITS.title} value={draft.title} onChange={(text) => editTitle(task.id, text)} onSubmit={save} />
+      {bodyEditable ? (
+        <Textarea
+          label="Body"
+          labelHidden
+          placeholder="What the work is and why, in Markdown"
+          rows={12}
+          maxLength={BODY_EDIT_MAX}
+          value={draft.body}
+          onChange={(text) => editBody(task.id, text)}
+          onSubmit={save}
+        />
+      ) : (
+        <Text muted>The body is too long to edit here.</Text>
+      )}
+      <Row justify="end" gap="sm">
+        <Button variant="ghost" onPress={() => cancelEdit(task.id)}>
+          Cancel
+        </Button>
+        <Button tone="accent" onPress={save}>
+          Save
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
+/** The owner's answer to a task in review: Done, or Send back with a note, which wakes the chat that holds it. */
+function ReviewAnswer({ id }: { id: string }) {
+  const draft = read(reply)
+  const text = draft?.id === id ? draft.text : ''
+  return (
+    <Stack gap="sm">
+      <Textarea
+        label="Answer the agent"
+        labelHidden
+        placeholder="Answer the agent"
+        rows={3}
+        maxLength={LIMITS.note}
+        value={text}
+        onChange={(value) => writeReply(id, value)}
+        onSubmit={() => sendBack(id)}
+      />
+      <Row justify="end" gap="sm">
+        <Button variant="outline" onPress={() => markDone(id)}>
+          Done
+        </Button>
+        <Button tone="accent" disabled={!text.trim()} onPress={() => sendBack(id)}>
+          Send back
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
 function DetailBody({ id }: { id: string }) {
   const shown = read(detail)
   const error = read(detailError)
@@ -84,15 +206,22 @@ function DetailBody({ id }: { id: string }) {
   const body = bodyToDraw(task.body)
   const { links, hidden: hiddenLinks } = linksOf(shown.detail)
   const { notes, hidden: hiddenNotes } = notesOf(task.log, task.logDropped)
+  const draft = read(editing)
+  const inReview = task.lane === 'in_review' && !task.archived
   return (
     <Stack gap="lg">
+      <Row justify="end">
+        <TaskMenu task={task} />
+      </Row>
       {error?.id === id ? <Text tone="danger">{error.message}</Text> : null}
-      {task.lane === 'in_review' && task.review ? (
+      {inReview && task.review ? (
         <Callout tone="warning">
           <Text>{oneLine(task.review, REVIEW_MAX)}</Text>
         </Callout>
       ) : null}
-      {body.text.trim() ? (
+      {draft?.id === id && !task.archived ? (
+        <EditForm task={task} draft={draft} />
+      ) : body.text.trim() ? (
         <Stack gap="xs">
           <Markdown content={body.text} />
           {body.cut ? <Text muted>The rest of the body is too long to show here.</Text> : null}
@@ -106,6 +235,7 @@ function DetailBody({ id }: { id: string }) {
           {hiddenLinks > 0 ? <Text muted>{hiddenLinkWords(hiddenLinks)}</Text> : null}
         </Stack>
       ) : null}
+      {inReview ? <ReviewAnswer id={id} /> : null}
       {notes.length > 0 ? (
         <Stack gap="sm">
           {notes.map((note) => (
@@ -134,5 +264,23 @@ export function TaskDrawer({ view }: { view: BoardView }) {
     <Drawer title={titleOf(id, view)} open={id !== null} onClose={() => closeTask(id)}>
       {id ? <DetailBody id={id} /> : null}
     </Drawer>
+  )
+}
+
+/** The dialog that confirms a delete, from the drawer's menu, a card's or the archive. */
+export function DeleteDialog() {
+  const asked = read(deleting)
+  return (
+    <Dialog
+      title={asked ? `Delete “${oneLine(asked.title, CARD_LINE_MAX) || asked.id}” for good?` : 'Delete this task for good?'}
+      open={asked?.open === true}
+      onClose={() => closeDelete(asked?.id ?? null)}
+      confirmLabel="Delete"
+      confirmTone="danger"
+      onConfirm={confirmDelete}
+      cancelLabel="Keep it"
+    >
+      <Text>Its body, links and notes go with it, and it cannot be brought back.</Text>
+    </Dialog>
   )
 }

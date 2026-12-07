@@ -9,8 +9,9 @@
 import { atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
 import type { TaskDetail } from '../methods'
+import type { Lane } from '../model'
 import type { ChatTarget } from './detail'
-import { call, isMine, report } from './state'
+import { call, isMine, moveTaskTo, refresh, report } from './state'
 
 /** The task that the drawer shows, by its id, or null while it is closed. Keyed, so a development reload keeps it open. */
 export const openTask = atom<string | null>('board.open', null)
@@ -18,6 +19,16 @@ export const openTask = atom<string | null>('board.open', null)
 export const detail = atom<{ id: string; detail: TaskDetail } | null>(null)
 /** Why the worker could not answer the task that the drawer shows. */
 export const detailError = atom<{ id: string; message: string } | null>(null)
+/** The title and body that the person is editing in the drawer, for one task. */
+export const editing = atom<{ id: string; title: string; body: string } | null>('board.editing', null)
+/** The note that the person is writing to send a task back from review. */
+export const reply = atom<{ id: string; text: string } | null>('board.reply', null)
+/**
+ * The task that the delete dialog asks about, with its title as the dialog
+ * shows it. A closed dialog keeps the last question, so that it closes with
+ * the title that it opened with.
+ */
+export const deleting = atom<{ id: string; title: string; open: boolean } | null>(null)
 
 /** How many reads of the task have started, and the newest one drawn: an older read that comes back late is dropped. */
 let started = 0
@@ -72,4 +83,120 @@ export async function focusChat(chat: ChatTarget): Promise<void> {
   } catch (error) {
     report((error as { message?: string }).message ?? String(error))
   }
+}
+
+// --- The owner's actions -------------------------------------------------------
+
+/** A move from the drawer's menu or a card's: drawn at once, and saved as a drag is. */
+export function moveTask(id: string, lane: Lane): void {
+  moveTaskTo(id, lane)
+}
+
+/** Done, for a task in review: it moves to Done, and the drawer closes because the question is answered. */
+export function markDone(id: string): void {
+  moveTaskTo(id, 'done')
+  closeTask(id)
+}
+
+/**
+ * Sends a task back from review with the person's note. The worker adds the
+ * note to the log and wakes the chat that holds the task when the board
+ * started it. When the note could not reach a chat, a toast says why.
+ */
+export async function sendBack(id: string): Promise<void> {
+  const note = read(reply)?.id === id ? (read(reply)?.text ?? '').trim() : ''
+  if (!note) return
+  const answer = await call('task.send-back', { id, note })
+  if (!answer.ok) {
+    report(answer.message)
+    return
+  }
+  update(reply, (now) => (now?.id === id ? null : now))
+  closeTask(id)
+  if (!answer.result.delivered && answer.result.reason) report(answer.result.reason, 'neutral')
+  void refresh()
+}
+
+export function writeReply(id: string, text: string): void {
+  set(reply, { id, text })
+}
+
+/** Archives a task, or brings it back. An archived task leaves the board, so its drawer closes. */
+export async function archiveTask(id: string, archived: boolean): Promise<void> {
+  const answer = await call('task.archive', { id, archived })
+  if (!answer.ok) {
+    report(answer.message)
+    return
+  }
+  if (archived) closeTask(id)
+  void refresh()
+  void readDetail()
+}
+
+/** Opens the drawer's form for the task's title and body. */
+export function startEdit(id: string, title: string, body: string): void {
+  set(editing, { id, title, body })
+}
+
+export function editTitle(id: string, title: string): void {
+  update(editing, (now) => (now?.id === id ? { ...now, title } : now))
+}
+
+export function editBody(id: string, body: string): void {
+  update(editing, (now) => (now?.id === id ? { ...now, body } : now))
+}
+
+export function cancelEdit(id: string): void {
+  update(editing, (now) => (now?.id === id ? null : now))
+}
+
+/** Saves the title and the body that changed. A body too long for the form is never sent. */
+export async function saveEdit(id: string, bodyEditable: boolean): Promise<void> {
+  const draft = read(editing)
+  const shown = read(detail)
+  if (!draft || draft.id !== id || shown?.id !== id) return
+  const title = draft.title.trim()
+  if (!title) {
+    report('A task needs a title.')
+    return
+  }
+  const task = shown.detail.task
+  const change: { title?: string; body?: string } = {}
+  if (title !== task.title) change.title = title
+  if (bodyEditable && draft.body !== task.body) change.body = draft.body
+  if (change.title !== undefined || change.body !== undefined) {
+    const answer = await call('task.edit', { id, ...change })
+    if (!answer.ok) {
+      report(answer.message)
+      return
+    }
+    set(detail, { id, detail: { ...shown.detail, task: answer.result } })
+  }
+  cancelEdit(id)
+  void refresh()
+}
+
+/** Asks, in a dialog, whether to delete a task for good. */
+export function askDelete(id: string, title: string): void {
+  set(deleting, { id, title, open: true })
+}
+
+/** Closes the delete dialog for one task, as it is now, so a late close does not close a newer question. */
+export function closeDelete(id: string | null): void {
+  update(deleting, (now) => (now?.id === id ? { ...now, open: false } : now))
+}
+
+/** Deletes the task that the dialog asks about. The worker archives it first when it is not archived yet. */
+export async function confirmDelete(): Promise<void> {
+  const asked = read(deleting)
+  if (!asked?.open) return
+  const answer = await call('task.delete', { id: asked.id })
+  closeDelete(asked.id)
+  if (!answer.ok) {
+    report(answer.message)
+    void refresh()
+    return
+  }
+  closeTask(asked.id)
+  void refresh()
 }

@@ -778,12 +778,18 @@ export function createEngine(deps: EngineDeps) {
     /**
      * Deletes an archived task for good: its record, then its row. The record
      * goes first, so that a failed second write leaves a row without a record,
-     * which the next read drops, and never a record that comes back.
+     * which the next read drops, and never a record that comes back. A task
+     * whose chat the board is still stopping is refused.
      */
     async deleteArchived(root: string, id: string): Promise<{ id: string }> {
       return change(root, async (store, index) => {
         const task = await loadTask(store, index, id)
         if (!task.archived) throw new OpError('not_allowed', `Task ${id} is not archived. Archive it first, then delete it for good.`)
+        // The board stops a chat from the task's record, so a record that
+        // still lists a chat to stop must stay until that chat has stopped.
+        if (task.stopping?.length) {
+          throw new OpError('conflict', 'The board is still stopping the chat that worked on this task, so it cannot be deleted yet. It is in the archive. Try again in a moment.')
+        }
         await store.deleteTask(id)
         index.rows = index.rows.filter((row) => row.id !== id)
         await store.writeIndex(index)

@@ -13,6 +13,8 @@ import {
   Input,
   Lane,
   LaneFoot,
+  Menu,
+  MenuItem,
   RelativeTime,
   Stack,
   Text,
@@ -22,9 +24,9 @@ import {
 } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from '../methods'
-import { LANES, type TaskRow } from '../model'
+import { LANE_TITLES, LANES, type TaskRow } from '../model'
 import { addTask, isAddedHere, isShown, moveCard, taskDraft } from './state'
-import { openTask, openTaskDrawer } from './task-state'
+import { archiveTask, askDelete, moveTask, openTask, openTaskDrawer } from './task-state'
 import { type CardContext, cardsToDraw, cardTitle, type FooterPart, footerOf, hiddenWords, LANE_LOOK, type Lanes, supportingLine } from './view'
 
 function Part({ part }: { part: FooterPart }) {
@@ -44,21 +46,41 @@ function Part({ part }: { part: FooterPart }) {
   }
 }
 
+/**
+ * A card's context menu: moving the task to another lane, archiving it and
+ * deleting it. Every card draws one and the render has a limit, so its items
+ * have no icons, and its name does not repeat the card's title: the menu
+ * opens from the card, which already names the task.
+ */
+function CardMenu({ row, title }: { row: TaskRow; title: string }) {
+  return (
+    <Menu label="Actions for this task">
+      {LANES.filter((lane) => lane !== row.lane).map((lane) => (
+        <MenuItem key={lane} label={`Move to ${LANE_TITLES[lane]}`} onSelect={() => moveTask(row.id, lane)} />
+      ))}
+      <MenuItem label="Archive" onSelect={() => archiveTask(row.id, true)} />
+      <MenuItem label="Delete…" tone="danger" onSelect={() => askDelete(row.id, title)} />
+    </Menu>
+  )
+}
+
 function TaskCard({ row, context, selected }: { row: TaskRow; context: CardContext; selected: boolean }) {
   // A task that the worker has not saved yet has no id of its own, so it
-  // cannot move or be opened until it has one.
+  // cannot move, be opened or have a menu until it has one.
   const saved = !row.id.startsWith('adding-')
   const line = supportingLine(row)
+  const title = cardTitle(row)
   return (
     <BoardCard
       id={row.id}
-      title={cardTitle(row)}
+      title={title}
       {...(line ? { description: line } : {})}
       {...(saved ? { draggable: true, onPress: () => openTaskDrawer(row.id), selected } : {})}
     >
       {footerOf(row, context).map((part) => (
         <Part key={part.kind} part={part} />
       ))}
+      {saved ? <CardMenu row={row} title={title} /> : null}
     </BoardCard>
   )
 }

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
 import { moveCard } from '../extension/src/board/state'
-import { closeTask, openTaskDrawer } from '../extension/src/board/task-state'
+import { askDelete, closeDelete, closeTask, openTaskDrawer, writeReply } from '../extension/src/board/task-state'
 import {
   type CardContext,
   DONE_SHOWN,
@@ -455,7 +455,7 @@ test('the sample board draws every kind of card as BuildDog would, with no warni
   const card = nodes(view.tree(), 'BoardCard').find((each) => each.props.id === 't9')
   assert.deepEqual(
     card?.children.map((child) => (typeof child === 'string' ? child : child.type)),
-    ['AgentIcon', 'Icon', 'Text', 'RelativeTime'],
+    ['AgentIcon', 'Icon', 'Text', 'RelativeTime', 'Menu'],
   )
   assert.equal(nodes(card ?? null, 'AgentIcon')[0]?.props.model, 'gpt-6.1-sol')
   assert.deepEqual(view.errors, [])
@@ -651,6 +651,10 @@ test('a full board with the largest drawer open still draws inside the catalogue
     await view.settled()
     openTaskDrawer(row.id)
     await view.settled()
+    // The longest answer that the person can write to a task in review, and the dialog that asks before a delete.
+    if (lane === 'in_review') writeReply(row.id, '"'.repeat(LIMITS.note))
+    askDelete(row.id, '"'.repeat(LIMITS.title))
+    await view.settled()
     assert.equal(view.valueOf({ type: 'Drawer' }), true)
     assert.deepEqual(view.errors, [], lane)
     const drawn = cost(view.tree())
@@ -660,6 +664,7 @@ test('a full board with the largest drawer open still draws inside the catalogue
     assert.ok(view.find({ type: 'Text', text: '11 more links are not shown.' }), lane)
     assert.ok(view.find({ type: 'Text', text: '5170 older notes are not shown.' }), lane)
     assert.ok(view.find({ type: 'Text', text: 'The rest of the body is too long to show here.' }), lane)
+    closeDelete(row.id)
     closeTask(row.id)
     await view.unmount()
   }

@@ -84,17 +84,42 @@ test('a start time can be set and cleared without a CLI, and makes no scheduled 
   assert.equal(!bad.ok && bad.code, 'invalid_params')
 })
 
-test('the owner can delete an archived task for good, and only an archived one', async () => {
+test('the owner can delete a task for good, archived or not, and an archived one leaves the archive', async () => {
   const { fake, engine } = await setup()
   await fake.methods.operate('task.add', { ...ws, title: 'A' })
   await fake.methods.operate('task.add', { ...ws, title: 'B' })
-  const live = await fake.methods.operate('task.delete', { ...ws, id: 't1' })
-  assert.equal(!live.ok && live.code, 'not_allowed')
+  await fake.methods.operate('task.add', { ...ws, title: 'C' })
   await fake.methods.operate('task.archive', { ...ws, id: 't1', archived: true })
   assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't1' })).ok)
   assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
   assert.equal((fake.services.storage.peek('archived', ROOT) as { rows: unknown[] }).rows.length, 0)
-  assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t2'])
+  // A task that is not archived is archived first, then deleted.
+  assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't2' })).ok)
+  assert.equal(fake.services.storage.peek('task.t2', ROOT), undefined)
+  assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t3'])
+})
+
+test('deleting a task that one of the board’s chats works on stops that chat before the record goes', async () => {
+  const { fake, engine, owner, settled, chats } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  assert.equal(chats().length, 1)
+  assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't1' })).ok)
+  assert.equal(chats()[0]?.stopped, true)
+  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
+})
+
+test('an archived task whose chat the board is still stopping is not deleted yet', async () => {
+  const { engine, owner, settled, worker } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  worker.launcher.stop()
+  await engine.archive(ROOT, 't1', true, owner)
+  assert.equal((await engine.get(ROOT, 't1')).stopping?.length, 1)
+  await assert.rejects(engine.deleteArchived(ROOT, 't1'), /still stopping the chat/)
+  assert.equal((await engine.get(ROOT, 't1')).archived, true)
 })
 
 test('a start is refused while no CLI can be found for the task', async () => {

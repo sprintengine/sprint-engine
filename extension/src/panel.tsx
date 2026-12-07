@@ -8,7 +8,7 @@
 
 import { Box, Callout, EmptyState, type PanelContext, Spinner, Stack, Text, read, worker } from '@builddog/extension-sdk/components'
 
-import { TaskDrawer } from './board/drawer'
+import { DeleteDialog, TaskDrawer } from './board/drawer'
 import { FeatureList } from './board/features'
 import { BoardHeader } from './board/header'
 import { TaskBoard } from './board/lanes'
@@ -54,6 +54,7 @@ export default function SprintBoard() {
         </Box>
       </Box>
       <TaskDrawer view={view} />
+      <DeleteDialog />
     </Stack>
   )
 }
