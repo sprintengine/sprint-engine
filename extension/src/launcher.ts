@@ -397,9 +397,10 @@ export function createLauncher(deps: LauncherDeps) {
   // by the margin that a waiting start keeps too, the chat is sent one short
   // message to carry on, with a command id made from the stop, so it is sent
   // at most once for each stop. The board leaves the chat alone when BuildDog
-  // has a resume scheduled for it, when it works again by itself, when the
-  // owner wrote to it before the reset, when it was stopped, and when its
-  // task leaves In progress.
+  // has a resume scheduled for it, when it works again by itself, when
+  // BuildDog's notice went away before the reset (the owner wrote to the chat
+  // or dismissed the notice), when it was stopped, and when its task leaves
+  // In progress.
 
   // A chat that a limit stopped gives up its place among the number of
   // agents at once. Its resume is a start like any other: it waits for a free
@@ -464,12 +465,19 @@ export function createLauncher(deps: LauncherDeps) {
       }
       const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
       const status = chat.status
-      if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
-        await end('carried_on')
+      const state = limitOf(known.cli, known.model)
+      // A reading of the limits since the stop that shows the limit lifted.
+      const lifted = state.known && !state.limited && state.observedAt !== null && state.observedAt > known.hitAt
+      // BuildDog's notice goes away before the reset when the owner writes to
+      // the chat or dismisses the notice, and the board cannot tell which, or
+      // whether something else took it away. Either way the chat is the
+      // owner's to carry on, and the log says why the board left it alone.
+      const beforeReset = known.resetsAt !== null ? now < known.resetsAt : !lifted
+      if (!notice && beforeReset) {
+        await end('carried_on', 'BuildDog’s notice that a plan limit stopped the chat of this task went away before the limit reset, so the board left the chat alone.')
         continue
       }
-      // BuildDog drops a notice before its reset only when the owner wrote to the chat.
-      if (!notice && known.resetsAt !== null && now < known.resetsAt) {
+      if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
         await end('carried_on')
         continue
       }
@@ -477,7 +485,6 @@ export function createLauncher(deps: LauncherDeps) {
         await end('stopped', 'A plan limit stopped the chat of this task, and the chat was stopped before the limit reset, so the board did not tell it to carry on.')
         continue
       }
-      const state = limitOf(known.cli, known.model)
       const until = known.heldUntil ?? known.resetsAt
       if (state.known && state.limited) {
         // A later window holds it back too, such as a weekly limit behind the session one: wait for that one.
@@ -491,7 +498,6 @@ export function createLauncher(deps: LauncherDeps) {
       // that is newer than the stop shows the limit lifted. The clock alone
       // would resume them a few minutes after the stop, again and again,
       // while the plan still refused turns.
-      const lifted = state.known && state.observedAt !== null && state.observedAt > known.hitAt
       const timed = until === null || now >= until + RESET_MARGIN_MS
       const reset = until === null || known.afterResume ? lifted && timed : timed
       if (reset) groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)

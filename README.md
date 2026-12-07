@@ -150,7 +150,9 @@ The board leaves the chat alone in these cases:
 
 - BuildDog has a resume scheduled for it, because you turned that on or
   pressed Resume at reset in the chat.
-- The chat works again by itself, or you wrote to it before the reset.
+- The chat works again by itself, or BuildDog's notice went away before the
+  reset because you wrote to the chat or dismissed the notice. The task's log
+  says that the notice went away, so the board left the chat alone.
 - The chat was stopped while BuildDog was open. The task's log says that it
   was not resumed and why.
 - Its task left In progress, for instance to In review or the archive.
