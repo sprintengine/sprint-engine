@@ -38,6 +38,14 @@ export const featureFilter = atom<string | null>('board.feature', null)
 /** The card that was pressed last. The task's detail will open for it. */
 export const selectedTask = atom<string | null>('board.selected', null)
 export const taskDraft = atom('board.taskDraft', '')
+/** The adds that this panel made since it opened: their tokens, and the ids that the worker gave their tasks. */
+export const addedHere = atom<{ tokens: string[]; ids: string[] }>({ tokens: [], ids: [] })
+
+/** Whether this panel added the task since it opened, so that a lane that is cut still draws it. */
+export function isAddedHere(row: TaskRow): boolean {
+  const added = read(addedHere)
+  return row.id.startsWith('adding-') || added.ids.includes(row.id) || (row.addToken !== undefined && added.tokens.includes(row.addToken))
+}
 export const featureDraft = atom('board.featureDraft', '')
 
 /** The lanes as drawn: the worker's board with the panel's unconfirmed moves and adds on top. */
@@ -136,7 +144,7 @@ export function moveCard(move: BoardMove): void {
       sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1) }
       return [...old, sent]
     }
-    const drawn = new Set(cardsToDraw(lane, now[lane].filter((row) => isShown(row, feature))).rows.map((row) => row.id))
+    const drawn = new Set(cardsToDraw(lane, now[lane].filter((row) => isShown(row, feature)), isAddedHere).rows.map((row) => row.id))
     const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => drawn.has(row.id))
     if (index === null) return old
     sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now() }
@@ -177,10 +185,12 @@ export function addTask(title: string): void {
   const token = `${runId}-${++addSeq}`
   const add: PendingAdd = { id: `adding-${token}`, token, title: text, ...(feature ? { featureId: feature } : {}) }
   update(pendingAdds, (old) => [...old, add])
+  update(addedHere, (old) => ({ ...old, tokens: [...old.tokens, token] }))
   set(taskDraft, '')
   void call('task.add', { title: text, token, ...(feature ? { feature } : {}) }).then((answer) => {
     if (answer.ok) {
       const taskId = answer.result.id
+      update(addedHere, (old) => ({ ...old, ids: [...old.ids, taskId] }))
       update(pendingAdds, (list) => list.map((each) => (each.id === add.id ? { ...each, taskId, settledAt: started } : each)))
     } else {
       update(pendingAdds, (list) => list.filter((each) => each.id !== add.id))

@@ -630,3 +630,22 @@ test('a Ready task whose chat is starting says so once, in words', () => {
   assert.deepEqual(footerOf(starting, { ...context, working: new Set(['t4']) }).map((part) => part.kind), ['agent', 'text', 'since'])
   assert.equal((footerOf(starting, context)[1] as { text: string }).text, 'Starting a chat')
 })
+
+test('a task added to a Triage that is cut is still drawn, and the cap holds', async () => {
+  const { engine, owner, view } = await open()
+  for (let i = 1; i <= 103; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  assert.ok(view.find({ type: 'Text', text: '3 more tasks are not shown.' }))
+
+  await view.type({ label: 'Add a task to Triage' }, 'Added just now', { submit: true })
+  assert.equal(cardsIn(view, 'triage').at(-1), 'Added just now', 'the pending card is drawn at once')
+  await view.settled()
+  const drawn = cardsIn(view, 'triage')
+  assert.equal(drawn.length, 100)
+  assert.equal(drawn.at(-1), 'Added just now', 'the saved task is drawn too')
+  assert.equal(nodes(view.tree(), 'BoardCard').find((card) => card.props.title === 'Added just now')?.props.id, 't104')
+  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, 104)
+  assert.ok(view.find({ type: 'Text', text: '4 more tasks are not shown.' }))
+  await view.unmount()
+})

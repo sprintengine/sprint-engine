@@ -31,13 +31,27 @@ export const DONE_SHOWN = 50
 /** The cards that every other lane draws, in the owner's order. */
 export const LANE_SHOWN = 100
 
-/** What a lane draws of its tasks, and how many it leaves out. */
-export function cardsToDraw(lane: Lane, rows: readonly TaskRow[]): { rows: TaskRow[]; hidden: number } {
+/**
+ * What a lane draws of its tasks, and how many it leaves out. A lane that is
+ * cut still draws the cards that `kept` names, such as the tasks this panel
+ * just added, which go to the end of Triage: it draws that many fewer of the
+ * others, in the owner's order, so the cap holds.
+ */
+export function cardsToDraw(lane: Lane, rows: readonly TaskRow[], kept: (row: TaskRow) => boolean = () => false): { rows: TaskRow[]; hidden: number } {
   if (lane === 'done') {
     const newest = [...rows].sort((a, b) => (b.laneSince ?? 0) - (a.laneSince ?? 0))
     return { rows: newest.slice(0, DONE_SHOWN), hidden: Math.max(0, rows.length - DONE_SHOWN) }
   }
-  return { rows: rows.slice(0, LANE_SHOWN), hidden: Math.max(0, rows.length - LANE_SHOWN) }
+  if (rows.length <= LANE_SHOWN) return { rows: [...rows], hidden: 0 }
+  const keep = new Set(rows.filter(kept).slice(0, LANE_SHOWN))
+  let room = LANE_SHOWN - keep.size
+  const drawn = rows.filter((row) => {
+    if (keep.has(row)) return true
+    if (room <= 0) return false
+    room -= 1
+    return true
+  })
+  return { rows: drawn, hidden: rows.length - drawn.length }
 }
 
 /** The sentence in a lane's foot for the tasks that it does not draw. */

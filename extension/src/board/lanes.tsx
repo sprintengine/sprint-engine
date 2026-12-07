@@ -21,7 +21,7 @@ import {
 
 import type { BoardView } from '../methods'
 import { LANES, type TaskRow } from '../model'
-import { addTask, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
+import { addTask, isAddedHere, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
 import { type CardContext, cardsToDraw, cardTitle, type FooterPart, footerOf, hiddenWords, LANE_LOOK, type Lanes, supportingLine } from './view'
 
 function Part({ part }: { part: FooterPart }) {
@@ -75,7 +75,7 @@ export function TaskBoard({ view, lanes, shown }: { view: BoardView; lanes: Lane
     <Board label={`Tasks of ${view.project}`} onMove={moveCard}>
       {LANES.map((lane) => {
         const all = lanes[lane].filter((row) => isShown(row, shown))
-        const { rows, hidden } = cardsToDraw(lane, all)
+        const { rows, hidden } = cardsToDraw(lane, all, isAddedHere)
         const more = hidden > 0 ? <Text muted>{hiddenWords(lane, hidden)}</Text> : null
         return (
           <Lane
