@@ -383,7 +383,9 @@ it. Inside, in this order and with no labels:
   and when it starts: as soon as an agent is free, at a set time, or when
   its plan limit resets. The picker shows the board's agent until you choose
   one for the task. The limit's reset is offered only for a CLI whose limits
-  BuildDog reports;
+  BuildDog reports. A fourth choice takes the start back, and says what the
+  task does then: a task in Triage stays there, and one in Ready starts when
+  the board picks up tasks;
 - for a task In review, your answer: Done moves it to Done, and Send back
   saves your note in its log and moves it back. The worker wakes the chat
   that holds it when the board started that chat, and a toast says when the

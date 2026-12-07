@@ -210,11 +210,21 @@ function ReviewAnswer({ id }: { id: string }) {
   )
 }
 
-/** The three ways to start a task, each said as a plain sentence. */
-export const START_WORDS: Record<StartChoice, string> = {
+/** The three starts that a task can have, each said as a plain sentence. */
+export const START_WORDS: Record<Exclude<StartChoice, 'none'>, string> = {
   now: 'Start it as soon as an agent is free',
   at: 'Start it at a set time',
   reset: 'Start it when its plan limit resets',
+}
+
+/**
+ * A task without a start of its own, as a plain sentence that is true for the
+ * lane that it is in and for the board's switch: a task in Triage never
+ * starts by itself, and one in Ready starts only when the board picks up tasks.
+ */
+export function noStartWords(lane: Task['lane'], pickUpReady: boolean): string {
+  if (lane === 'triage') return 'Leave it in Triage'
+  return pickUpReady ? 'Start it when the board picks it up' : 'Wait until the board picks up tasks'
 }
 
 /**
@@ -233,14 +243,17 @@ function StartRow({ task, view }: { task: Task; view: BoardView }) {
   const shown = saving?.for === task.id ? saving : (own ?? board)
   const now = read(readAt)
   const rule = task.start
-  const fromRule: StartChoice | '' = !rule ? '' : rule.kind === 'reset' ? 'reset' : rule.at <= now ? 'now' : 'at'
+  const fromRule: StartChoice = !rule ? 'none' : rule.kind === 'reset' ? 'reset' : rule.at <= now ? 'now' : 'at'
   const value = read(startChoice)?.id === task.id ? 'at' : fromRule
   const resetKnown = shown !== null && view.limitClis.includes(shown.cli)
-  const options = (['now', 'at', 'reset'] as const).map((choice) => ({
-    value: choice,
-    label: START_WORDS[choice],
-    ...(choice === 'reset' && !resetKnown ? { disabled: true } : {}),
-  }))
+  const options = [
+    { value: 'none', label: noStartWords(task.lane, settings.pickUpReady) },
+    ...(['now', 'at', 'reset'] as const).map((choice) => ({
+      value: choice,
+      label: START_WORDS[choice],
+      ...(choice === 'reset' && !resetKnown ? { disabled: true } : {}),
+    })),
+  ]
   return (
     <Stack gap="sm">
       <Row gap="sm" align="center" wrap>
@@ -248,7 +261,6 @@ function StartRow({ task, view }: { task: Task; view: BoardView }) {
         <Select
           label="When this task starts"
           labelHidden
-          placeholder="Choose when it starts"
           value={value}
           options={options}
           onChange={(choice) => chooseStart(task.id, choice as StartChoice)}

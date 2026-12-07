@@ -308,13 +308,14 @@ export async function setTaskAgent(id: string, choice: AgentChoice): Promise<voi
   void refresh()
 }
 
-/** The three ways to start a task, as the drawer offers them. */
-export type StartChoice = 'now' | 'at' | 'reset'
+/** The ways to start a task, as the drawer offers them: with no start of its own, so it follows the board, or one of the three starts. */
+export type StartChoice = 'none' | 'now' | 'at' | 'reset'
 
 /**
  * The person chose when a task starts. A start now or at the limit's reset is
- * saved at once; a start at a set time waits for the time. A task in Triage
- * moves to Ready once its start is saved, because only a Ready task starts.
+ * saved at once; a start at a set time waits for the time; no start clears
+ * the task's own start. A task in Triage moves to Ready once its start is
+ * saved, because only a Ready task starts.
  */
 export function chooseStart(id: string, choice: StartChoice): void {
   if (choice === 'at') {
@@ -322,7 +323,7 @@ export function chooseStart(id: string, choice: StartChoice): void {
     return
   }
   update(startChoice, (now) => (now?.id === id ? null : now))
-  void saveStart(id, { kind: choice })
+  void saveStart(id, choice === 'none' ? null : { kind: choice })
 }
 
 /** The time field: a moment saves a start at it, and clearing it clears the start. */

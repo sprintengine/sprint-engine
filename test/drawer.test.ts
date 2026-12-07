@@ -531,10 +531,10 @@ test('a task in Triage starts as soon as an agent is free, even while the board 
   await view.press({ type: 'BoardCard', label: 'Go now' })
   await view.settled()
   const when = { label: 'When this task starts' }
-  assert.equal(view.valueOf(when), '')
+  assert.equal(view.valueOf(when), 'none')
   assert.deepEqual(
     ((view.find(when)?.props.options ?? []) as Array<{ label: string }>).map((option) => option.label),
-    ['Start it as soon as an agent is free', 'Start it at a set time', 'Start it when its plan limit resets'],
+    ['Leave it in Triage', 'Start it as soon as an agent is free', 'Start it at a set time', 'Start it when its plan limit resets'],
   )
   await view.select(when, 'now')
   await view.settled()
@@ -582,6 +582,36 @@ test('a start at a set time takes a moment that is not in the past, and clearing
   assert.equal((await engine.get(ROOT, 't1')).start, undefined)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('a start can be taken back, and the choice without one says truly what the task does then', async () => {
+  const { engine, owner, view, limits, now, worker } = await open({ clock: Date.now() })
+  limits.set('claude-code', { limited: false, resetsAt: now() + 3_600_000 })
+  await engine.add(ROOT, { title: 'Maybe', lane: 'ready' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Maybe' })
+  await view.settled()
+  const when = { label: 'When this task starts' }
+  const first = () => ((view.find(when)?.props.options ?? []) as Array<{ value: string; label: string }>)[0]
+  // The board does not pick up tasks, so a Ready task without a start waits.
+  assert.deepEqual(first(), { value: 'none', label: 'Wait until the board picks up tasks' })
+  await view.select(when, 'reset')
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).start?.kind, 'reset')
+  await view.select(when, 'none')
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).start, undefined)
+  assert.equal(view.valueOf(when), 'none')
+  // With pick-up on, the same choice says that the board will start it. The
+  // launcher is stopped first, so that the task stays in Ready to be looked at.
+  worker.launcher.stop()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await view.post('board.changed', {})
+  await view.settled()
+  assert.equal(first()?.label, 'Start it when the board picks it up')
+  assert.deepEqual(view.errors, [])
   await view.unmount()
 })
 
