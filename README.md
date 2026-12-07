@@ -93,7 +93,10 @@ When the board cannot start a chat, it says why in the task's log and does not
 try again until you move the task out of Ready and back.
 
 When you move a task back to Ready or Triage, or archive it, while a chat that
-the board started holds it, the board stops that chat. The chat keeps its
+the board started holds it, the board stops that chat, even when it is idle
+between turns. A chat that also holds another task is not stopped, because
+that would end its work on both. It is told instead that you took the task
+away and that it must stop working on it. The chat keeps its
 place among the number of agents until BuildDog confirms that it stopped.
 Until then, no agent can take the task and the board starts no chat for it, so
 a retry never runs beside the chat it replaces.

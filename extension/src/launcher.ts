@@ -19,11 +19,14 @@ import type {
 import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
 import type { BoardIndex, BoardSettings, Holder, LimitWait, Task, TaskRow } from './model'
-import { chatName, sendBackPrompt, takePrompt } from './prompt'
+import { chatName, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
 import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
 /** The statuses of a chat that is doing work, and so takes one of the board's places. */
 const WORKING = new Set<ModuleConversationStatus | 'absent'>(['starting', 'active', 'awaiting_approval'])
+
+/** The statuses of a chat that has nothing left to stop. */
+const ENDED = new Set<ModuleConversationStatus | 'absent'>(['stopped', 'failed', 'absent'])
 
 export type LauncherDeps = {
   engine: Engine
@@ -244,21 +247,31 @@ export function createLauncher(deps: LauncherDeps) {
   }
 
   /**
-   * Stops each chat that the owner took a task away from. A chat that no
-   * longer works, or whose stop BuildDog confirmed, is forgotten; one whose
+   * Stops each chat that the owner took a task away from, unless it has
+   * already stopped. A chat that is idle between turns is stopped too, so its
+   * session cannot be resumed onto the task later. A chat that holds another
+   * task on the board is not stopped, because that would end its work on
+   * both: it is told that the owner took the named task away. A chat whose
    * stop failed keeps its place and is tried again at the next check.
    */
   const settleStopping = async (root: string, index: BoardIndex, status: Map<string, ModuleConversationStatus | 'absent'>) => {
     if (!chats) return
     for (const row of index.rows) {
       for (const chat of row.stopping ?? []) {
-        if (WORKING.has(status.get(chat.agentId) ?? 'absent')) {
-          const stopped = await chats.stop(chat)
-          if (!stopped.ok) {
-            deps.log(`Sprint Engine could not stop the chat of task ${row.id}: ${stopped.message}`)
-            continue
+        const now = status.get(chat.agentId) ?? 'absent'
+        if (!ENDED.has(now)) {
+          const elsewhere = index.rows.some((other) => other.id !== row.id && other.holder?.agentId === chat.agentId)
+          if (elsewhere) {
+            const sent = await chats.send(chat, { message: takenAwayPrompt(row.id) })
+            if (!sent.ok) deps.log(`Sprint Engine could not tell a chat that task ${row.id} was taken away from it: ${sent.message}`)
+          } else {
+            const stopped = await chats.stop(chat)
+            if (!stopped.ok) {
+              deps.log(`Sprint Engine could not stop the chat of task ${row.id}: ${stopped.message}`)
+              continue
+            }
+            status.set(chat.agentId, 'stopped')
           }
-          status.set(chat.agentId, 'stopped')
         }
         await engine.clearStopping(root, row.id, chat.agentId)
       }

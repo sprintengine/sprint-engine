@@ -105,6 +105,41 @@ test('moving a running task back to Ready stops its chat before the next one sta
   assert.equal(task.stopping, undefined)
 })
 
+test('a chat that is idle between turns is stopped too when its task is taken away', async () => {
+  const { engine, owner, settled, chats, fake } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  const first = chats()[0]
+  assert.ok(first)
+  fake.services.conversations.emitEvent(first.summary, { type: 'turn_started' })
+  fake.services.conversations.emitEvent(first.summary, { type: 'turn_completed', payload: { text: 'Paused.' } })
+  assert.equal(first.summary.status, 'ready')
+  await engine.move(ROOT, 't1', 'triage', 0, owner)
+  await settled()
+  assert.equal(first.stopped, true)
+  assert.equal((await engine.get(ROOT, 't1')).stopping, undefined)
+})
+
+test('a chat that holds another task is told that one task was taken away, and is not stopped', async () => {
+  const { engine, owner, settled, chats, fake } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  const first = chats()[0]
+  assert.ok(first)
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
+  const taken = await fake.tools.call('sprint_take', { id: 't2' }, asChat(first.summary))
+  assert.equal(taken.isError, undefined, textOf(taken))
+
+  await engine.move(ROOT, 't1', 'triage', 0, owner)
+  await settled()
+  assert.equal(first.stopped, false)
+  assert.match(first.sent.at(-1) ?? '', /The owner took task t1 away from this chat/)
+  assert.equal((await engine.get(ROOT, 't1')).stopping, undefined)
+  assert.equal((await engine.get(ROOT, 't2')).holder?.agentId, first.summary.agentId)
+})
+
 test('archiving a running task stops its chat, and frees its place only then', async () => {
   const { engine, owner, settled, chats, worker } = await setup()
   await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })

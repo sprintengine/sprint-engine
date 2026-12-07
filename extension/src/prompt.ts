@@ -47,3 +47,8 @@ export function sendBackPrompt(task: Pick<Task, 'id'>, note: string): string {
     `Carry on with the task. Call sprint_get with id "${task.id}" if you need the whole log again.`,
   ].join('\n')
 }
+
+/** What a chat that holds another task is told when the owner takes one of its tasks away. */
+export function takenAwayPrompt(id: string): string {
+  return `The owner took task ${id} away from this chat. Stop working on task ${id} now, and do not call any sprint tool for it again. Carry on with the other task that this chat holds.`
+}
