@@ -206,7 +206,9 @@ components.
 ## Working on it
 
 The SDK is not on npm yet, so the repository carries a packed copy in
-`vendor/`, and `package.json` depends on that file.
+`vendor/`, and `package.json` depends on that file. The copy is temporary.
+Once `@builddog/extension-sdk` is published on npm, `package.json` will depend
+on the published version and `vendor/` will be deleted.
 
 ```sh
 npm install
