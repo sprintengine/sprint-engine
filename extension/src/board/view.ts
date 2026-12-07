@@ -71,6 +71,8 @@ export type PendingMove = {
   index?: number
   /** When the person made the move: a card moved into Done is drawn as its newest. */
   at: number
+  /** The lane that the person saw the task in, when the move only makes sense from there, as Done does from review. */
+  from?: Lane
   /** How many board reads had started when the worker answered; a later read shows the move. */
   settledAt?: number
 }

@@ -143,49 +143,67 @@ let moving: Promise<void> = Promise.resolve()
  * and the card is found by its id rather than by `fromLaneId`.
  */
 export function moveCard(move: BoardMove): void {
+  placeCard(move)
+}
+
+/**
+ * A move as `moveCard` makes it, which `from` limits to a task that the panel
+ * still draws in that lane. True when the move was made.
+ */
+function placeCard(move: BoardMove, from?: Lane): boolean {
   const view = read(snapshot)
-  if (!view || !(LANES as readonly string[]).includes(move.toLaneId)) return
+  if (!view || !(LANES as readonly string[]).includes(move.toLaneId)) return false
   const lane = move.toLaneId as Lane
   const feature = shownFeature()
   let sent: PendingMove | null = null
   update(pendingMoves, (old) => {
     const now = drawnLanes(view, old, read(pendingAdds))
     const holder = LANES.find((each) => now[each].some((row) => row.id === move.cardId))
-    if (!holder) return old
+    if (!holder || (from !== undefined && holder !== from)) return old
     // Done is drawn newest first, so a card moved into it goes on top, and
     // a move within it has no place to keep.
     if (lane === 'done') {
       if (holder === 'done') return old
       const newest = Math.max(0, ...now.done.map((row) => row.laneSince ?? 0))
-      sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1) }
+      sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1), ...(from ? { from } : {}) }
       return [...old, sent]
     }
     const drawn = new Set(cardsToDraw(lane, now[lane].filter((row) => isShown(row, feature)), isAddedHere).rows.map((row) => row.id))
     const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => drawn.has(row.id))
     if (index === null) return old
-    sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now() }
+    sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now(), ...(from ? { from } : {}) }
     return [...old, sent]
   })
-  if (sent) send(sent)
+  if (!sent) return false
+  send(sent)
+  return true
 }
 
 /**
  * A move from a menu: the task goes to the end of the lane, or to the top of
  * Done, as a drag past the last card would put it. It takes the same path as
- * a drag, so it is applied to the pending moves as they are now.
+ * a drag, so it is applied to the pending moves as they are now. A move that
+ * only makes sense from one lane, such as Done for a task in review, names
+ * it in `only`: the panel does not make it once the task has left that lane,
+ * and the worker refuses it when the task left it before the move arrived.
  */
-export function moveTaskTo(id: string, lane: Lane): void {
+export function moveTaskTo(id: string, lane: Lane, only?: Lane): boolean {
   const now = read(lanes)
   const from = now ? LANES.find((each) => now[each].some((row) => row.id === id)) : undefined
-  if (!from || from === lane) return
-  moveCard({ cardId: id, fromLaneId: from, toLaneId: lane, index: Number.MAX_SAFE_INTEGER })
+  if (!from || from === lane) return false
+  return placeCard({ cardId: id, fromLaneId: from, toLaneId: lane, index: Number.MAX_SAFE_INTEGER }, only)
 }
 
 function send(move: PendingMove): void {
   moving = moving.then(async () => {
     // A move dropped after an earlier one was refused is never sent.
     if (!read(pendingMoves).some((each) => each.seq === move.seq)) return
-    const answer = await call('task.move', { id: move.id, lane: move.lane, ...(move.index === undefined ? {} : { index: move.index }) })
+    const answer = await call('task.move', {
+      id: move.id,
+      lane: move.lane,
+      ...(move.index === undefined ? {} : { index: move.index }),
+      ...(move.from ? { from: move.from } : {}),
+    })
     if (answer.ok) {
       update(pendingMoves, (list) => list.map((each) => (each.seq === move.seq ? { ...each, settledAt: started } : each)))
     } else {

@@ -313,6 +313,40 @@ test('Done and Send back answer a task in review, and a note goes to the chat th
   await view.unmount()
 })
 
+test('a late Send back or Done does not reopen or finish a task that left review meanwhile', async () => {
+  const { engine, owner, view } = await open()
+  for (const title of ['Finished elsewhere', 'Sent back elsewhere']) await engine.add(ROOT, { title }, owner)
+  await engine.move(ROOT, 't1', 'in_review', 0, owner)
+  await engine.move(ROOT, 't2', 'in_review', 0, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+
+  // Another window finishes the task while this drawer still shows it in review.
+  await view.press({ type: 'BoardCard', label: 'Finished elsewhere' })
+  await view.settled()
+  await view.type({ label: 'Answer the agent' }, 'One more thing.')
+  await engine.move(ROOT, 't1', 'done', undefined, owner)
+  await view.press({ type: 'Button', text: 'Send back' })
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get(ROOT, 't1')).log.at(-1)?.text, 'Moved to Done.')
+  assert.deepEqual(view.studio.toasts.at(-1)?.message, 'Task t1 is in Done now, so it was not sent back.')
+  // The drawer read the task again, and a task in Done has no answer to give.
+  assert.equal(view.find({ type: 'Button', text: 'Send back' }), null)
+  await view.dismiss({ type: 'Drawer' })
+
+  // Another window sends the task back while this drawer still shows it in review.
+  await view.press({ type: 'BoardCard', label: 'Sent back elsewhere' })
+  await view.settled()
+  await engine.sendBack(ROOT, 't2', 'Not yet.')
+  await view.press({ type: 'Button', text: 'Done' })
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'ready')
+  assert.deepEqual(view.studio.toasts.at(-1)?.message, 'Task t2 is in Ready now, so it was not moved.')
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
 test('a note that cannot reach a chat is still saved, and a toast says why', async () => {
   const { engine, owner, view } = await open()
   await engine.add(ROOT, { title: 'Nobody holds me' }, owner)

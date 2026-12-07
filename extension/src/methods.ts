@@ -80,7 +80,8 @@ export type SprintMethods = {
   /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
   'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
-  'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
+  /** `from` is the lane that the owner saw the task in, for a move that only makes sense from there; the move is refused when the task has left it. */
+  'task.move': Op<{ id: string; lane: Lane; index?: number; from?: Lane }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
   /** Deletes a task for good, archiving it first. Only the owner's surfaces call methods. */
   'task.delete': Op<{ id: string }, { id: string }>
@@ -247,12 +248,13 @@ export function createMethods(deps: MethodDeps) {
       return engine.edit(root, taskId, input, { kind: 'owner' })
     }),
 
-    'task.move': method<SprintMethods['task.move']>('operate', ['id', 'lane', 'index'], (input) => {
+    'task.move': method<SprintMethods['task.move']>('operate', ['id', 'lane', 'index', 'from'], (input) => {
       const lane = read.lane(input, 'lane')
       if (!lane) throw new read.InputError('"lane" is required.')
       const index = read.integer(input, 'index', 0, 100_000)
-      return { id: id(input), lane, ...(index === undefined ? {} : { index }) }
-    }, (root, params) => engine.move(root, params.id, params.lane, params.index, { kind: 'owner' })),
+      const from = read.lane(input, 'from')
+      return { id: id(input), lane, ...(index === undefined ? {} : { index }), ...(from ? { from } : {}) }
+    }, (root, params) => engine.move(root, params.id, params.lane, params.index, { kind: 'owner' }, params.from)),
 
     'task.archive': method<SprintMethods['task.archive']>('operate', ['id', 'archived'], (input) => {
       const archived = read.bool(input, 'archived')

@@ -143,9 +143,17 @@ export function moveTask(id: string, lane: Lane): void {
   moveTaskTo(id, lane)
 }
 
-/** Done, for a task in review: it moves to Done, and the drawer closes because the question is answered. */
+/**
+ * Done, for a task in review: it moves to Done, and the drawer closes because
+ * the question is answered. The move is made only from review, so a late
+ * press cannot finish a task that was sent back meanwhile.
+ */
 export function markDone(id: string): void {
-  moveTaskTo(id, 'done')
+  if (!moveTaskTo(id, 'done', 'in_review')) {
+    report('This task is no longer in review, so it was not moved to Done.')
+    void readDetail()
+    return
+  }
   closeTask(id)
 }
 
@@ -159,7 +167,10 @@ export async function sendBack(id: string): Promise<void> {
   if (!note) return
   const answer = await call('task.send-back', { id, note })
   if (!answer.ok) {
+    // The task may have left review since the drawer read it: the drawer reads it again.
     report(answer.message)
+    void readDetail()
+    void refresh()
     return
   }
   update(reply, (now) => (now?.id === id ? null : now))

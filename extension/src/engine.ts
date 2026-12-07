@@ -315,6 +315,13 @@ export function createEngine(deps: EngineDeps) {
 
   // A chat that the extension started is stopped once its task is taken away
   // from it, so that it does not go on working beside the next one.
+  // Refuses an action of the owner's that only makes sense while the task is
+  // in `lane` and not archived, when the task has changed since the owner saw it.
+  const stillIn = (task: Task, lane: Lane, done: string): void => {
+    if (task.archived) throw new OpError('conflict', `Task ${task.id} is archived now, so it was not ${done}.`)
+    if (task.lane !== lane) throw new OpError('conflict', `Task ${task.id} is in ${LANE_TITLES[task.lane]} now, so it was not ${done}.`)
+  }
+
   const stopHolderChat = (task: Task): void => {
     const holder = task.holder
     if (!holder?.ownChat) return
@@ -479,10 +486,15 @@ export function createEngine(deps: EngineDeps) {
      * The owner moves a task to a lane, at a place in it (0 is the top). The
      * owner's move is never refused, out of Done too. No agent tool moves a
      * task out of Done: for agents, a fix after Done is a new task.
+     *
+     * A move that only makes sense from one lane, such as Done for a task in
+     * review, names that lane in `from`, and is refused when the task has
+     * left it or was archived since the person saw it.
      */
-    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor) {
+    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor, from?: Lane) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        if (from !== undefined) stillIn(task, from, 'moved')
         if (actor.kind !== 'owner' && task.lane === 'done' && lane !== 'done') {
           throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         }
@@ -698,9 +710,15 @@ export function createEngine(deps: EngineDeps) {
      * holds goes back to In progress, for that chat; one that nobody holds
      * goes back to Ready.
      */
+    /**
+     * The owner's answer to a task in review. It is refused when the task left
+     * review, or was archived, after the owner read it, so that a late answer
+     * cannot reopen work that is done.
+     */
     async sendBack(root: string, id: string, text: string) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        stillIn(task, 'in_review', 'sent back')
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
         note(task, { kind: 'owner' }, text, true)
