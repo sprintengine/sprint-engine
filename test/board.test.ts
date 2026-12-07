@@ -9,7 +9,7 @@ import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/ext
 import { moveCard } from '../extension/src/board/state'
 import { type CardContext, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
 import type { BoardView } from '../extension/src/methods'
-import { type Lane, oneLine, type TaskRow } from '../extension/src/model'
+import { type Lane, LIMITS, oneLine, type TaskRow } from '../extension/src/model'
 import * as panel from '../extension/src/panel'
 import { sampleBoard } from '../extension/src/panel.check'
 import { ROOT, setup } from './harness'
@@ -464,7 +464,7 @@ test('the sample board draws every kind of card as BuildDog would, with no warni
 
 // --- Text that agents and the app wrote -----------------------------------------
 
-test('a long failure is cut to what the catalogue takes, and the panel still draws', async () => {
+test('a long failure is cut short on the card, and the panel still draws', async () => {
   const failed = `The chat could not be started: ${'x'.repeat(3000)}`
   const long = sampleBoard()
   const ready = long.lanes.find((lane) => lane.lane === 'ready')
@@ -472,7 +472,7 @@ test('a long failure is cut to what the catalogue takes, and the panel still dra
   assert.ok(row?.launch)
   row.launch.failed = failed
   const line = supportingLine(row) ?? ''
-  assert.ok(line.length <= 1024)
+  assert.ok(line.length <= 120)
   assert.ok(line.endsWith('…'))
   const view = await mountPanel(panel, { manifest, panelId: 'board', results: { 'worker.read': () => ({ ok: true, result: long }) } })
   await view.settled()
@@ -509,27 +509,41 @@ function cost(tree: PanelTreeNode | null): { nodes: number; bytes: number } {
   return { nodes, bytes }
 }
 
-/** A board of `perLane` tasks in each lane, every card as costly as a card can be. */
+/**
+ * A board of `perLane` tasks in each lane, every card as costly as a card can
+ * be: each field that reaches a card holds the most that the worker accepts,
+ * in characters that JSON doubles ("), and every mark is on.
+ */
 function bigBoard(perLane: number, now = Date.now()): BoardView {
   const board = sampleBoard(now)
-  const long = (words: string, length: number) => words.repeat(Math.ceil(length / words.length)).slice(0, length)
+  const quotes = (length: number) => '"'.repeat(length)
+  // Ids are 1 to 128 of these characters (validate.agentId).
+  const id128 = `a${'b'.repeat(127)}`
+  const feature = board.features[0]
+  assert.ok(feature)
+  feature.name = quotes(LIMITS.featureName)
   let n = 0
   for (const lane of board.lanes) {
     lane.tasks = Array.from({ length: perLane }, () => {
       n += 1
       return {
         id: `t${n}`,
-        title: long(`Task ${n} with a title that runs on `, 200),
+        title: quotes(LIMITS.title),
         lane: lane.lane,
         order: n,
         archived: false,
-        featureId: 'f1',
-        holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: 'claude-code', model: 'claude-opus-5-5', ownChat: true },
-        note: long(`A note from the agent about task ${n} `, 160),
-        review: long('A question for the owner ', 200),
-        pullRequests: [`https://github.com/example/app/pull/${10_000 + n}`],
+        featureId: feature.id,
+        holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: id128, model: id128, ownChat: true },
+        cli: id128,
+        model: id128,
+        note: quotes(LIMITS.rowNote),
+        review: quotes(LIMITS.review),
+        // A launch failure is the app's message, of any length.
+        launch: { at: now, commandId: 'c', failed: quotes(5000) },
+        // Triage shows the feature's name where other lanes show a pull request.
+        pullRequests: lane.lane === 'triage' ? [] : [`https://github.com/example/app/pull/${'9'.repeat(280)}`, 'https://github.com/example/app/pull/999999999'],
         mockup: true,
-        limitWait: { cli: 'claude-code', until: now + 3_600_000, since: now },
+        limitWait: { cli: id128, model: id128, until: now + 3_600_000, since: now },
         laneSince: now - n * 60_000,
         updatedAt: now,
       } satisfies TaskRow

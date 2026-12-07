@@ -262,6 +262,9 @@ moves like the app's own boards in light and dark. Its source is
   it last, newest first. Each lane's count is its real total, and its foot
   says how many tasks it does not show. BuildDog refuses a render of more
   than 5,000 nodes or 512 KiB, and a board of every card would pass both.
+  A card's title and supporting line are cut to 120 characters, and the
+  agent's names to 64, so that no card can carry enough to break the limit.
+  The full text stays in the task.
 - A card shows the title and one supporting line: the question for you in
   review, why the board could not start a chat for it, or else its latest
   note. Its footer shows the agent's CLI as its mark with the model in the

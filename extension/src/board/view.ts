@@ -169,27 +169,34 @@ export type CardContext = {
   locale: string
 }
 
-/** The most that BuildDog's catalogue takes in a card's title or description, in UTF-16 units. */
-export const CARD_TEXT_MAX = 1024
+// What a card may carry. BuildDog refuses a render over 512 KiB, and the
+// board draws a few hundred cards, so every piece of text that reaches a card
+// is cut to a short length when the card is drawn. A card clamps its title
+// and its description to two lines each, so little that could be read is
+// lost, and the full text stays in the task.
+
+/** A card's title and its supporting line, in UTF-16 units. */
+export const CARD_LINE_MAX = 120
+/** The CLI's and the model's names in the agent's mark. */
+export const AGENT_NAME_MAX = 64
 
 /**
  * The card's one supporting line: the review request in review, why it did
  * not start, or the latest note. Agents and the app wrote these, so each is
- * put on one line, cleared of control and format characters, and cut to what
- * the catalogue takes; the full text stays in the task's log.
+ * put on one line, cleared of control characters, and cut short.
  */
 export function supportingLine(row: TaskRow): string | undefined {
   const text = row.lane === 'in_review' && row.review ? row.review : row.lane === 'ready' && row.launch?.failed ? row.launch.failed : row.note
   if (text === undefined) return undefined
-  return oneLine(text, CARD_TEXT_MAX) || undefined
+  return oneLine(text, CARD_LINE_MAX) || undefined
 }
 
-/** A card's title, on one line and cleared of control and format characters. */
-export const cardTitle = (row: TaskRow): string => oneLine(row.title, CARD_TEXT_MAX) || row.id
+/** A card's title, on one line, cleared of control characters and cut short. */
+export const cardTitle = (row: TaskRow): string => oneLine(row.title, CARD_LINE_MAX) || row.id
 
-/** The number of a pull request's address, such as 846 for `…/pull/846`. */
+/** The number of a pull request's address, such as 846 for `…/pull/846`; null for none, or one too long to be real. */
 export function pullRequestNumber(url: string): number | null {
-  const match = /\/pull\/(\d+)(?:$|[/?#])/.exec(url)
+  const match = /\/pull\/(\d{1,9})(?:$|[/?#])/.exec(url)
   return match ? Number(match[1]) : null
 }
 
@@ -241,7 +248,13 @@ function waitingWords(row: TaskRow, context: CardContext): string | null {
 export function footerOf(row: TaskRow, context: CardContext): FooterPart[] {
   const parts: FooterPart[] = []
   const agent = agentOf(row, context.settings)
-  if (agent) parts.push({ kind: 'agent', ...agent })
+  if (agent) {
+    parts.push({
+      kind: 'agent',
+      cli: oneLine(agent.cli, AGENT_NAME_MAX),
+      ...(agent.model ? { model: oneLine(agent.model, AGENT_NAME_MAX) } : {}),
+    })
+  }
   // A Ready task whose chat is starting says so in words, so it has no mark too.
   if (context.working.has(row.id) && row.lane !== 'ready') parts.push({ kind: 'working', label: 'An agent is working on it now' })
   const words = waitingWords(row, context)
@@ -261,7 +274,7 @@ export function footerOf(row: TaskRow, context: CardContext): FooterPart[] {
   if (words) parts.push({ kind: 'text', text: words })
   else if (!url && row.lane === 'triage' && context.everyFeature && row.featureId) {
     const name = context.featureNames.get(row.featureId)
-    if (name) parts.push({ kind: 'text', text: name })
+    if (name) parts.push({ kind: 'text', text: oneLine(name, CARD_LINE_MAX) })
   }
   if (row.mockup) parts.push({ kind: 'mockup', label: 'It links to a mock-up' })
   if (row.laneSince !== undefined) parts.push({ kind: 'since', at: row.laneSince, format: row.lane === 'done' ? 'short' : 'duration' })
