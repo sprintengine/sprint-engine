@@ -159,8 +159,8 @@ The board leaves the chat alone in these cases:
 
 When a later window still holds the chat back, such as a weekly limit behind
 the session one, the board waits for that window's reset. Some stops give no
-reset time, and a chat can meet its limit again in the turn that the board's
-message started. In both cases the board waits until BuildDog has read the
+reset time, and a chat can meet its limit again within three minutes of the
+board's message, which means that the limit had not really lifted. In both cases the board waits until BuildDog has read the
 limits again since the stop and that reading shows the limit lifted, so a
 plan that still refuses turns does not get a message every few minutes. The board can send
 messages only to chats that it started, so a task that one of your own chats

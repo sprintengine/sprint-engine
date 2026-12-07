@@ -393,3 +393,35 @@ test('a resume that waited for a place and meets the limit again waits for the l
   assert.equal(row.limitStop?.waitsForAgent, undefined)
   assert.notEqual(supportingLine(row), 'Waits for a free agent')
 })
+
+test('a resumed turn that works for hours before it meets the limit again is resumed after the next reset as usual', async () => {
+  const board = await working({ holdSends: true })
+  const { engine, fake, ref, conversations, now, advance, worker, stop, releaseSends, heldSends } = board
+  const queue = () => worker.launcher.settled()
+  await stop()
+  advance(HOUR + RESET_MARGIN_MS)
+  conversations.setUsageLimit(ref, null)
+  worker.launcher.tick()
+  await queue()
+  assert.equal(heldSends(), 1)
+
+  // The resumed turn works for three hours, so BuildDog answers the send only then, when the limit stops it again.
+  advance(3 * HOUR)
+  const hitAt = now()
+  const resetsAt = hitAt + HOUR
+  fake.services.usageLimits.limit('claude-code', resetsAt)
+  conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt, hitAt, resumeAt: null })
+  advance(1_000)
+  releaseSends()
+  await board.settled()
+  const stopped = await engine.get(ROOT, 't1')
+  assert.equal(stopped.limitStop?.hitAt, hitAt)
+  assert.equal(stopped.limitStop?.afterResume, undefined)
+
+  // The named reset passes, and no newer reading is needed to carry on.
+  advance(HOUR + RESET_MARGIN_MS)
+  conversations.setUsageLimit(ref, null)
+  worker.launcher.tick()
+  await board.settled()
+  assert.equal(conversations.get(ref)?.sent.length, 2)
+})

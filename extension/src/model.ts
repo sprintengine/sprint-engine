@@ -98,8 +98,9 @@ export type LimitStop = {
   sentAt?: number
   answeredAt?: number
   /**
-   * True for a stop that came during the turn that the board's own message to
-   * carry on started. Such a stop is resumed only once a reading of the
+   * True for a stop that came within three minutes of the board's own message
+   * to carry on, which means that the limit had not really lifted. A later
+   * stop is an ordinary one. Such a stop is resumed only once a reading of the
    * limits that is newer than the stop shows the limit lifted, so that a plan
    * that still refuses turns does not get a message every few minutes.
    */

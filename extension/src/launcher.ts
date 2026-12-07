@@ -59,6 +59,8 @@ type Job =
  * not start on the minute the window turns over and meet the old limit.
  */
 export const RESET_MARGIN_MS = 2 * 60_000
+/** A stop this soon after the board told a chat to carry on came straight back, because the limit had not lifted. */
+export const STRAIGHT_BACK_MS = 3 * 60_000
 
 /**
  * How long a send back waits for the chat to take the owner's note before it
@@ -454,8 +456,12 @@ export function createLauncher(deps: LauncherDeps) {
         // BuildDog resumes this one itself, or its resume was refused.
         if (notice.resumeAt !== null || notice.failure) continue
         const model = chat.modelId || holder.model
+        // BuildDog answers the message only when the turn ends, so the time
+        // of that answer says nothing about how long the chat worked. A stop
+        // soon after the board sent its message means the limit had not
+        // really lifted, but a later one is an ordinary stop.
         const bounced =
-          known?.outcome === 'resumed' && known.sentAt !== undefined && notice.hitAt >= known.sentAt && notice.hitAt <= (known.answeredAt ?? Number.POSITIVE_INFINITY)
+          known?.outcome === 'resumed' && known.sentAt !== undefined && notice.hitAt >= known.sentAt && notice.hitAt - known.sentAt <= STRAIGHT_BACK_MS
         const stop: LimitStop = {
           agentId: holder.agentId,
           cli: notice.cli,
