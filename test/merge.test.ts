@@ -258,3 +258,29 @@ test('without pull-requests:read, the board still works and simply hears no merg
   assert.deepEqual(pullRequests.watched(), [])
   assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
 })
+
+test('a board that cannot be read keeps what is held for it, and the other boards’ pull requests are still watched', async () => {
+  const OTHER = '/Users/dev/projects/other'
+  let broken = false
+  const failing = (input: { workspaceRoot?: string }) =>
+    broken && input?.workspaceRoot === OTHER ? { ok: false, code: 'unavailable', message: 'The disk is not there.' } : null
+  const { engine, owner, settled, pullRequests } = await setup({
+    storage: { global: { boards: { roots: [OTHER] } } },
+    services: {
+      'core.module-storage': (registry) => ({
+        ...registry,
+        get: async (moduleId: string, input: { workspaceRoot?: string }) => failing(input) ?? registry.get?.(moduleId, input),
+        getMany: async (moduleId: string, input: { workspaceRoot?: string }) => failing(input) ?? registry.getMany?.(moduleId, input),
+        list: async (moduleId: string, input: { workspaceRoot?: string }) => failing(input) ?? registry.list?.(moduleId, input),
+      }),
+    },
+  })
+  await engine.add(OTHER, { title: 'Elsewhere', lane: 'in_progress', links: [{ kind: 'pull_request', url: pr(1) }] }, owner)
+  await settled()
+  assert.deepEqual(pullRequests.watched(), [pr(1)])
+
+  broken = true
+  await engine.add(ROOT, { title: 'Here', lane: 'in_progress', links: [{ kind: 'pull_request', url: pr(2) }] }, owner)
+  await settled()
+  assert.deepEqual(pullRequests.watched().sort(), [pr(1), pr(2)])
+})

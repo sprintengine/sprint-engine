@@ -218,19 +218,33 @@ export function createLauncher(deps: LauncherDeps) {
   // were done, archived or deleted, and asks again for those that the app's
   // limits refused before.
 
+  // What each board wanted watched when it was last read, so that a board
+  // that cannot be read keeps its pull requests watched while the others go on.
+  const wantedBy = new Map<string, Array<{ url: string; rank: number; order: number }>>()
+  const unreadable = new Set<string>()
+
   const holdPullRequests = async (): Promise<void> => {
     const wanted: Array<{ url: string; rank: number; order: number }> = []
-    // A board that cannot be read keeps everything held as it is, rather
-    // than letting go of its pull requests.
     for (const root of await boards.all()) {
-      const index = await engine.readIndex(root)
-      for (const row of index.rows) {
-        if (row.archived || row.lane === 'done') continue
-        for (const url of row.pullRequests) {
-          if (row.merged?.includes(url)) continue
-          wanted.push({ url, rank: WATCH_ORDER.indexOf(row.lane), order: row.order })
+      try {
+        const index = await engine.readIndex(root)
+        const mine: Array<{ url: string; rank: number; order: number }> = []
+        for (const row of index.rows) {
+          if (row.archived || row.lane === 'done') continue
+          for (const url of row.pullRequests) {
+            if (row.merged?.includes(url)) continue
+            mine.push({ url, rank: WATCH_ORDER.indexOf(row.lane), order: row.order })
+          }
+        }
+        wantedBy.set(root, mine)
+        unreadable.delete(root)
+      } catch (error) {
+        if (!unreadable.has(root)) {
+          unreadable.add(root)
+          deps.log(`Sprint Engine could not read a board to see which pull requests it links, so it keeps watching what it watched for that board: ${messageOf(error)}`)
         }
       }
+      wanted.push(...(wantedBy.get(root) ?? []))
     }
     wanted.sort((a, b) => a.rank - b.rank || a.order - b.order)
     deps.pullRequests.hold(wanted.map((each) => each.url))
