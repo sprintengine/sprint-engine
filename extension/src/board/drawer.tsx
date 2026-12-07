@@ -81,6 +81,7 @@ import {
   type StartChoice,
   startChoice,
   startEdit,
+  useBoardAgent,
   writeReply,
 } from './task-state'
 import { agentSaving } from './state'
@@ -140,6 +141,9 @@ function TaskMenu({ task }: { task: Task }) {
     <Menu label="Actions for this task">
       <IconButton icon="more" label="Actions for this task" variant="ghost" />
       <MenuItem label="Edit the title and body" icon="edit" onSelect={() => startEdit(task.id, task.title, task.body)} />
+      {task.cli && (task.lane === 'triage' || task.lane === 'ready') ? (
+        <MenuItem label="Use the board’s agent" onSelect={() => useBoardAgent(task.id)} />
+      ) : null}
       {LANES.filter((lane) => lane !== task.lane).map((lane) => (
         <MenuItem key={lane} label={`Move to ${LANE_TITLES[lane]}`} onSelect={() => moveTask(task.id, lane)} />
       ))}

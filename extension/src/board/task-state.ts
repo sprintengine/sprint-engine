@@ -338,6 +338,15 @@ export async function setTaskAgent(id: string, choice: AgentChoice): Promise<voi
   void refresh()
 }
 
+/** The task gives up its own agent, and runs on the board's again. */
+export async function useBoardAgent(id: string): Promise<void> {
+  const number = ++started
+  const answer = await call('task.set-agent', { id, cli: null, model: null })
+  if (answer.ok) drawChanged(id, number, answer.result)
+  else report(answer.message)
+  void refresh()
+}
+
 /** The ways to start a task, as the drawer offers them: with no start of its own, so it follows the board, or one of the three starts. */
 export type StartChoice = 'none' | 'now' | 'at' | 'reset'
 

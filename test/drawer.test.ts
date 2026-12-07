@@ -606,6 +606,15 @@ test('a task in Triage or Ready has an agent picker that shows the board’s age
   const card = nodes(view.tree(), 'BoardCard').find((each) => each.props.title === 'Pick me')
   assert.deepEqual(nodes(card ?? null, 'AgentIcon').map((icon) => icon.props), [{ cli: 'codex', model: 'gpt-5.5' }])
   assert.doesNotMatch(textOf(card ?? ''), /codex|gpt/i)
+
+  // The menu takes the task back to the board's agent.
+  await view.choose({ role: 'button', label: 'Actions for this task' }, 'Use the board’s agent')
+  await view.settled()
+  const back = await engine.get(ROOT, 't1')
+  assert.equal(back.cli, undefined)
+  assert.equal(back.model, undefined)
+  assert.deepEqual(view.valueOf(picker), { cli: 'claude-code' })
+  await assert.rejects(view.choose({ role: 'button', label: 'Actions for this task' }, 'Use the board’s agent'), /Edit the title and body/)
   await view.dismiss({ type: 'Drawer' })
 
   // A task that a chat works on has no picker: its chat's agent is shown with the chat.

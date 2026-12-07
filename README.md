@@ -393,8 +393,11 @@ it. Inside, in this order and with no labels:
 - the log of notes, newest first, each with how long ago it was written.
 
 The drawer's menu holds the less common actions: editing the title and the
-body, moving the task to any other lane, archiving it and deleting it. A
-delete asks first, in a dialog, because it cannot be undone. A body longer
+body, moving the task to any other lane, archiving it and deleting it. For a
+task in Triage or Ready that has an agent of its own, it also puts the task
+back on the board's agent. A delete asks first, in a dialog, because it
+cannot be undone, and the dialog says when the delete also stops the chat
+that the board started for the task. A body longer
 than 16,384 characters, which is the most that BuildDog's text area holds,
 keeps its text, and only the title can be edited then.
 
