@@ -191,6 +191,15 @@ test('a pull request link is an https address of at most 300 characters', async 
   refused(await call('sprint_add', { title: 'B', links: many }), /at most 20 links/)
 })
 
+test('agents cannot link the app’s own addresses, and the owner can', async () => {
+  const { call, fake } = setup()
+  await call('sprint_add', { title: 'A', lane: 'in_progress' })
+  refused(await call('sprint_link', { id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-b' }), /must be an http or https address/)
+  refused(await call('sprint_add', { title: 'B', links: [{ kind: 'other', url: 'builddog://settings' }] }), /must be an http or https address/)
+  const owner = await fake.methods.operate('task.link', { workspaceId: 'ws-app', id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-a' })
+  assert.ok(owner.ok)
+})
+
 test('a call that names no project, with several open, is refused', async () => {
   const { call } = setup()
   refused(await call('sprint_list', {}, { kind: 'external-local' }), /does not say which project/)
@@ -248,7 +257,7 @@ test('every tool checks its input', async () => {
     ['sprint_note', { id: 't1' }, /"text" is required/],
     ['sprint_note', { id: 't1', text: 'x'.repeat(4001) }, /at most 4000 characters/],
     ['sprint_link', { id: 't1', kind: 'pull_request' }, /"url" must be an address/],
-    ['sprint_link', { id: 't1', kind: 'pull_request', url: 'file:///etc/passwd' }, /must be an http, https or builddog address/],
+    ['sprint_link', { id: 't1', kind: 'pull_request', url: 'file:///etc/passwd' }, /must be an http or https address/],
     ['sprint_link', { id: 't1', kind: 'issue', url: 'https://example.com' }, /"kind" must be one of/],
     ['sprint_review', { id: 't1' }, /"request" is required/],
   ]

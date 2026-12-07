@@ -49,7 +49,7 @@ project it means, and the chat that takes a task is recorded as its holder.
 | `sprint_add` | Records a task. It takes `title`, and optionally `body`, `feature`, `lane` and `links`. An agent adds to Triage, or to In progress when it is doing the work itself, and then its chat holds the task. Agents cannot add to Ready. |
 | `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the next Ready task in your order. Taking is atomic: two agents can never hold one task. |
 | `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. |
-| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. On a task that another chat holds, it is refused; a note is the way to add to it. |
+| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. On a task that another chat holds, it is refused; a note is the way to add to it. It takes http and https addresses only. The chat that holds a task is recorded from the call itself. |
 | `sprint_review` | Moves a task to In review with a one-line question for you. It takes `id` and `request`. Only the chat that holds the task can do this. |
 
 Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.

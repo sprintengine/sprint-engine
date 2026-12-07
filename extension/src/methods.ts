@@ -200,7 +200,8 @@ export function createMethods(deps: MethodDeps) {
     }), (root, params) => engine.note(root, params.id, params.text, { kind: 'owner' })),
 
     'task.link': method<SprintMethods['task.link']>('operate', ['id', 'kind', 'url', 'title'], (input) => {
-      const link = read.link({ kind: input.kind, url: input.url, ...(input.title === undefined ? {} : { title: input.title }) }, 'link')
+      // The owner may link a chat by the app's own address; agents may not.
+      const link = read.link({ kind: input.kind, url: input.url, ...(input.title === undefined ? {} : { title: input.title }) }, 'link', true)
       return { id: id(input), ...link }
     }, (root, params) =>
       engine.link(root, params.id, { kind: read.linkKind(params.kind, 'kind'), url: params.url, ...(params.title ? { title: params.title } : {}) }, { kind: 'owner' }),

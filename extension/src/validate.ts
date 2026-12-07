@@ -72,8 +72,12 @@ export function integer(input: Fields, key: string, min: number, max: number): n
   return value
 }
 
-/** A web address, or a chat's address in the app: http, https or the app's own scheme. */
-export function address(value: unknown, key: string): string {
+/**
+ * A web address: http or https. The owner may also link a chat by the app's
+ * own scheme. An agent may not, because such an address acts inside the app;
+ * the chat that holds a task is recorded from the call itself.
+ */
+export function address(value: unknown, key: string, allowApp = false): string {
   if (typeof value !== 'string' || value.trim().length === 0) throw new InputError(`"${key}" must be an address.`)
   const trimmed = value.trim()
   if (trimmed.length > LIMITS.url) throw new InputError(`"${key}" has at most ${LIMITS.url} characters.`)
@@ -83,8 +87,9 @@ export function address(value: unknown, key: string): string {
   } catch {
     throw new InputError(`"${key}" must be a full address, such as https://github.com/owner/repo/pull/12.`)
   }
-  if (!['http:', 'https:', 'builddog:'].includes(parsed.protocol)) {
-    throw new InputError(`"${key}" must be an http, https or builddog address.`)
+  const schemes = allowApp ? ['http:', 'https:', 'builddog:'] : ['http:', 'https:']
+  if (!schemes.includes(parsed.protocol)) {
+    throw new InputError(`"${key}" must be ${allowApp ? 'an http, https or builddog' : 'an http or https'} address.`)
   }
   return trimmed
 }
@@ -94,8 +99,8 @@ export function address(value: unknown, key: string): string {
  * at most LIMITS.pullRequestUrl characters, whatever forge it is on, because
  * every task's pull requests are kept in the board's index.
  */
-export function linkAddress(kind: LinkKind, value: unknown, key: string): string {
-  const url = address(value, key)
+export function linkAddress(kind: LinkKind, value: unknown, key: string, allowApp = false): string {
+  const url = address(value, key, allowApp && kind !== 'pull_request')
   if (kind !== 'pull_request') return url
   if (new URL(url).protocol !== 'https:') throw new InputError(`"${key}" must be an https address for a pull request.`)
   if (url.length > LIMITS.pullRequestUrl) throw new InputError(`"${key}" has at most ${LIMITS.pullRequestUrl} characters for a pull request.`)
@@ -109,10 +114,10 @@ export function linkKind(value: unknown, key: string): LinkKind {
   return value as LinkKind
 }
 
-export function link(value: unknown, where: string): { kind: LinkKind; url: string; title?: string } {
+export function link(value: unknown, where: string, allowApp = false): { kind: LinkKind; url: string; title?: string } {
   const input = fields(value, ['kind', 'url', 'title'])
   const kind = linkKind(input.kind, `${where}.kind`)
-  const result: { kind: LinkKind; url: string; title?: string } = { kind, url: linkAddress(kind, input.url, `${where}.url`) }
+  const result: { kind: LinkKind; url: string; title?: string } = { kind, url: linkAddress(kind, input.url, `${where}.url`, allowApp) }
   const title = text(input, 'title', { max: LIMITS.linkTitle, oneLine: true })
   if (title) result.title = title
   return result
