@@ -410,7 +410,7 @@ export function createEngine(deps: EngineDeps) {
         if (task.launch?.commandId !== commandId) return null
         const before = structuredClone(task)
         task.launch = { ...task.launch, failed: message }
-        note(task, { kind: 'engine' }, `The chat for this task could not be started: ${message} Move the task to Ready again to try once more.`)
+        note(task, { kind: 'engine' }, `The chat for this task could not be started: ${message} Move the task out of Ready and back to try once more.`)
         await save(store, index, commits, before, task)
         return task
       })

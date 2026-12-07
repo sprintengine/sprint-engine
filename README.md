@@ -78,7 +78,7 @@ board does not pick up Ready tasks by itself, and even when the board is at its
 number of agents.
 
 When the board cannot start a chat, it says why in the task's log and does not
-try again until you move the task to Ready once more.
+try again until you move the task out of Ready and back.
 
 ## Plan limits
 
