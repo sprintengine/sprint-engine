@@ -94,6 +94,16 @@ export type LimitStop = {
   sending?: string
   /** True while the limit has reset and the resume waits for a free place among the number of agents at once. */
   waitsForAgent?: true
+  /** When the message to carry on went, and when BuildDog answered it, which is when the chat's turn ended. */
+  sentAt?: number
+  answeredAt?: number
+  /**
+   * True for a stop that came during the turn that the board's own message to
+   * carry on started. Such a stop is resumed only once a reading of the
+   * limits that is newer than the stop shows the limit lifted, so that a plan
+   * that still refuses turns does not get a message every few minutes.
+   */
+  afterResume?: true
   /**
    * What became of the stop: the board told the chat to carry on, the chat
    * was stopped, it carried on without the board (the owner wrote to it, or

@@ -858,7 +858,7 @@ export function createEngine(deps: EngineDeps) {
         if (known?.agentId !== stop.agentId || known.hitAt !== stop.hitAt || known.outcome || known.sending) return null
         const before = structuredClone(task)
         const { waitsForAgent: _waited, ...rest } = known
-        task.limitStop = { ...rest, sending: commandId }
+        task.limitStop = { ...rest, sending: commandId, sentAt: deps.now() }
         await save(store, index, commits, before, task)
         return task
       })
@@ -872,7 +872,7 @@ export function createEngine(deps: EngineDeps) {
         if (!known?.sending || known.agentId !== stop.agentId || known.hitAt !== stop.hitAt) return null
         const before = structuredClone(task)
         const { sending: _sent, ...rest } = known
-        task.limitStop = { ...rest, outcome }
+        task.limitStop = { ...rest, outcome, answeredAt: deps.now() }
         note(task, { kind: 'engine' }, text)
         await save(store, index, commits, before, task)
         return task

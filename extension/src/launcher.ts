@@ -433,11 +433,22 @@ export function createLauncher(deps: LauncherDeps) {
       const chat = seen.get(holder.agentId)
       const notice = chat?.usageLimit
       const known = row.limitStop?.agentId === holder.agentId ? row.limitStop : undefined
-      if (chat && notice && known?.hitAt !== notice.hitAt) {
+      // While a message to carry on is on its way, a new stop waits for its
+      // answer, so that the stop is known to have come during that turn.
+      if (chat && notice && known?.hitAt !== notice.hitAt && !known?.sending) {
         // BuildDog resumes this one itself, or its resume was refused.
         if (notice.resumeAt !== null || notice.failure) continue
         const model = chat.modelId || holder.model
-        const stop: LimitStop = { agentId: holder.agentId, cli: notice.cli, ...(model ? { model } : {}), hitAt: notice.hitAt, resetsAt: notice.resetsAt }
+        const bounced =
+          known?.outcome === 'resumed' && known.sentAt !== undefined && notice.hitAt >= known.sentAt && notice.hitAt <= (known.answeredAt ?? Number.POSITIVE_INFINITY)
+        const stop: LimitStop = {
+          agentId: holder.agentId,
+          cli: notice.cli,
+          ...(model ? { model } : {}),
+          hitAt: notice.hitAt,
+          resetsAt: notice.resetsAt,
+          ...(bounced ? { afterResume: true as const } : {}),
+        }
         await engine.setLimitStop(root, row.id, stop)
         continue
       }
@@ -475,7 +486,14 @@ export function createLauncher(deps: LauncherDeps) {
         }
         continue
       }
-      const reset = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
+      // A stop that said no reset time, and one that came straight back after
+      // the board's own resume, are resumed only once a reading of the limits
+      // that is newer than the stop shows the limit lifted. The clock alone
+      // would resume them a few minutes after the stop, again and again,
+      // while the plan still refused turns.
+      const lifted = state.known && state.observedAt !== null && state.observedAt > known.hitAt
+      const timed = until === null || now >= until + RESET_MARGIN_MS
+      const reset = until === null || known.afterResume ? lifted && timed : timed
       if (reset) groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)
     }
     for (const [commandId, group] of onTheirWay) {
@@ -525,6 +543,8 @@ export function createLauncher(deps: LauncherDeps) {
           await engine.finishResume(root, id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
         }
       }
+      // The turn has ended: a stop that came during it can be recorded now.
+      enqueue({ kind: 'pump', root })
     })
   }
 

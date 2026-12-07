@@ -77,6 +77,8 @@ test('a later stop of the same chat is resumed again after its own reset', async
   await stop()
   await reset()
   assert.equal(sent().length, 1)
+  // The chat works for a while after the resume, then meets the limit again.
+  advance(30 * 60_000)
   const second = now() + HOUR
   fake.services.usageLimits.limit('claude-code', second)
   conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt: second, hitAt: now(), resumeAt: null })
@@ -231,7 +233,7 @@ test('a resume is claimed on the task as it is stored, not on what the check rea
 })
 
 test('a resume waits for a free place among the agents at once, and goes ahead of new starts from Ready', async () => {
-  const { engine, owner, stop, reset, sent, chats, settled, fake, ref } = await working()
+  const { engine, owner, stop, reset, sent, chats, settled, fake, ref, worker, releaseSends, heldSends } = await working({ holdSends: true })
   await engine.setSettings(ROOT, { maxAgents: 1 })
   // The chat that the limit stopped gives up its place, so the next Ready task starts, on a CLI that is not limited.
   await stop()
@@ -250,15 +252,21 @@ test('a resume waits for a free place among the agents at once, and goes ahead o
   assert.ok(row?.limitStop?.waitsForAgent)
   assert.equal(supportingLine(row), 'Waits for a free agent')
 
-  // The other chat finishes its turn: the resume takes the place, and C still waits.
+  // The other chat finishes its turn: the resume takes the place, and C still waits while the resumed turn runs.
   fake.services.conversations.setStatus(other, 'ready')
-  await settled()
+  await worker.launcher.settled()
   assert.equal(sent().length, 1)
+  assert.equal(heldSends(), 1)
   assert.equal(chats().length, 2)
   assert.equal((await engine.get(ROOT, 't3')).lane, 'ready')
   const resumed = (await engine.list(ROOT)).find((each) => each.id === 't1')
   assert.equal(resumed?.limitStop?.waitsForAgent, undefined)
   assert.notEqual(supportingLine(resumed as NonNullable<typeof resumed>), 'Waits for a free agent')
+
+  // The resumed turn ends, and the place goes to C.
+  releaseSends()
+  await settled()
+  assert.equal(chats().length, 3)
 })
 
 test('a chat that holds two tasks gets one message that names both, and both tasks record it', async () => {
@@ -275,4 +283,65 @@ test('a chat that holds two tasks gets one message that names both, and both tas
     assert.equal(task.limitStop?.outcome, 'resumed', id)
     assert.match(task.log.at(-1)?.text ?? '', /told the chat to carry on/, id)
   }
+})
+
+test('a stop that said no reset time is resumed only once a newer reading shows the limit lifted', async () => {
+  const { engine, fake, ref, conversations, now, advance, worker, settled, sent } = await working()
+  const hitAt = now()
+  fake.services.usageLimits.limit('claude-code', null)
+  conversations.setStatus(ref, 'ready')
+  conversations.setUsageLimit(ref, { cli: 'claude-code', limit: null, resetsAt: null, hitAt, resumeAt: null })
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.resetsAt, null)
+
+  // A reading from before the stop says that nothing is limited: that proves nothing about now.
+  advance(3 * 60_000)
+  fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'five_hour', status: 'allowed', observedAt: hitAt - 60_000 }] })
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 0)
+
+  // A reading newer than the stop shows the limit lifted.
+  advance(60_000)
+  fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'five_hour', status: 'allowed', observedAt: now() }] })
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 1)
+})
+
+test('a resume that comes straight back with a new stop is not resumed again until a newer reading shows the limit lifted', async () => {
+  const board = await working({ holdSends: true })
+  const { engine, fake, ref, conversations, now, advance, worker, stop, releaseSends, heldSends } = board
+  const queue = () => worker.launcher.settled()
+  await stop()
+  advance(HOUR + RESET_MARGIN_MS)
+  conversations.setUsageLimit(ref, null)
+  worker.launcher.tick()
+  await queue()
+  assert.equal(heldSends(), 1)
+
+  // The resumed turn meets the limit again at once, and the CLI names a reset a minute away.
+  advance(30_000)
+  const hitAt = now()
+  const soon = hitAt + 60_000
+  fake.services.usageLimits.limit('claude-code', soon)
+  conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt: soon, hitAt, resumeAt: null })
+  advance(1_000)
+  releaseSends()
+  await board.settled()
+  const bounced = await engine.get(ROOT, 't1')
+  assert.equal(bounced.limitStop?.hitAt, hitAt)
+  assert.equal(bounced.limitStop?.afterResume, true)
+
+  // The named reset passes, but no reading since the stop says that the plan takes turns again.
+  advance(60_000 + RESET_MARGIN_MS)
+  conversations.setUsageLimit(ref, null)
+  worker.launcher.tick()
+  await board.settled()
+  assert.equal(conversations.get(ref)?.sent.length, 1)
+
+  fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'five_hour', status: 'allowed', observedAt: now() }] })
+  worker.launcher.tick()
+  await board.settled()
+  assert.equal(conversations.get(ref)?.sent.length, 2)
 })

@@ -156,7 +156,11 @@ The board leaves the chat alone in these cases:
 - Its task left In progress, for instance to In review or the archive.
 
 When a later window still holds the chat back, such as a weekly limit behind
-the session one, the board waits for that window's reset. The board can send
+the session one, the board waits for that window's reset. Some stops give no
+reset time, and a chat can meet its limit again in the turn that the board's
+message started. In both cases the board waits until BuildDog has read the
+limits again since the stop and that reading shows the limit lifted, so a
+plan that still refuses turns does not get a message every few minutes. The board can send
 messages only to chats that it started, so a task that one of your own chats
 holds is never resumed by the board.
 

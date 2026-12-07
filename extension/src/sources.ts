@@ -40,6 +40,8 @@ export type LimitState = {
   resetsAt: number | null
   /** False when the app reports no limits for this CLI at all. */
   known: boolean
+  /** When the app last heard where this CLI's plan stands (epoch ms), or null when it never has. */
+  observedAt: number | null
 }
 
 export type LimitSource = {
@@ -58,7 +60,7 @@ export type LimitSource = {
   close(): void
 }
 
-export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known: false }
+export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known: false, observedAt: null }
 
 /** A pull request source that never reports a merge, for a BuildDog without the service. */
 export function silentPullRequests(): PullRequestSource {
@@ -228,11 +230,11 @@ export function limitsFrom(service: ModuleUsageLimitsService, now: () => number,
       if (!snapshot) return UNKNOWN_LIMIT
       const at = now()
       const answer = usageLimitFor(latest, { cli, ...(model ? { model } : {}), now: at })
-      if (answer.limited) return { limited: true, resetsAt: answer.resetsAt, known: true }
+      if (answer.limited) return { limited: true, resetsAt: answer.resetsAt, known: true, observedAt: snapshot.observedAt }
       const resets = snapshot.windows
         .filter((window) => window.scope === undefined && window.resetsAt !== null && window.resetsAt > at)
         .map((window) => window.resetsAt as number)
-      return { limited: false, resetsAt: resets.length > 0 ? Math.min(...resets) : null, known: true }
+      return { limited: false, resetsAt: resets.length > 0 ? Math.min(...resets) : null, known: true, observedAt: snapshot.observedAt }
     },
     supported: () => latest.snapshots.map((snapshot) => snapshot.cli),
     onChange(listener) {
