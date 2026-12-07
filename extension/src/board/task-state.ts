@@ -9,7 +9,7 @@
 import { type AgentChoice, atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
 import type { StartInput, TaskDetail } from '../methods'
-import type { Lane, Task, TaskRow } from '../model'
+import { type Lane, type Task, type TaskRow, textMark } from '../model'
 import { BODY_EDIT_MAX, type ChatTarget, drawable } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
@@ -40,12 +40,21 @@ export const readAt = atom(0)
 export const startChoice = atom<{ id: string; choice: 'at' } | null>(null)
 /**
  * The title and body that the person is editing in the drawer, for one task,
- * with the title and body that the edit started from, as the task held them.
- * A body too long for the form has no starting value, because it is never sent.
- * `changed` names the fields that the person had changed when a save was
- * refused, because from then on they are compared with newer text.
+ * with the title that the edit started from, as the task held it, and the body
+ * as the form started with it and its `textMark`. A body too long for the form
+ * has neither, because it is never sent. `changed` names the fields that the
+ * person had changed when a save was refused, because from then on they are
+ * compared with newer text.
  */
-export type Draft = { id: string; title: string; body: string; titleWas: string; bodyWas?: string; changed?: { title?: true; body?: true } }
+export type Draft = {
+  id: string
+  title: string
+  body: string
+  titleWas: string
+  bodyStart?: string
+  bodyMark?: string
+  changed?: { title?: true; body?: true }
+}
 export const editing = atom<Draft | null>('board.editing', null)
 /** The note that the person is writing to send a task back from review. */
 export const reply = atom<{ id: string; text: string } | null>('board.reply', null)
@@ -222,7 +231,13 @@ export async function archiveTask(id: string, archived: boolean): Promise<void> 
  * reaches the render.
  */
 export function startEdit(id: string, title: string, body: string): void {
-  set(editing, { id, title: drawable(title), body: drawable(body), titleWas: title, ...(bodyFits(body) ? { bodyWas: body } : {}) })
+  set(editing, draftOf(id, title, body))
+}
+
+/** A form that starts from the task's title and body. */
+function draftOf(id: string, title: string, body: string): Draft {
+  const fits = bodyFits(body)
+  return { id, title: drawable(title), body: fits ? drawable(body) : '', titleWas: title, ...(fits ? { bodyStart: drawable(body), bodyMark: textMark(body) } : {}) }
 }
 
 /** Whether the form can edit a body: the most that BuildDog's text area holds. */
@@ -258,10 +273,10 @@ export async function saveEdit(id: string): Promise<void> {
     report('A task needs a title.')
     return
   }
-  const change: { title?: string; titleWas?: string; body?: string; bodyWas?: string } = {}
+  const change: { title?: string; titleWas?: string; body?: string; bodyMark?: string } = {}
   const edited = editedIn(draft)
   if (edited.title) Object.assign(change, { title, titleWas: draft.titleWas })
-  if (edited.body) Object.assign(change, { body: draft.body, bodyWas: draft.bodyWas })
+  if (edited.body) Object.assign(change, { body: draft.body, bodyMark: draft.bodyMark })
   if (change.title !== undefined || change.body !== undefined) {
     const number = ++started
     const answer = await call('task.edit', { id, ...change })
@@ -281,7 +296,7 @@ export async function saveEdit(id: string): Promise<void> {
 function editedIn(draft: Draft): { title: boolean; body: boolean } {
   return {
     title: draft.changed?.title === true || draft.title.trim() !== drawable(draft.titleWas).trim(),
-    body: draft.bodyWas !== undefined && (draft.changed?.body === true || draft.body !== drawable(draft.bodyWas)),
+    body: draft.bodyMark !== undefined && (draft.changed?.body === true || draft.body !== draft.bodyStart),
   }
 }
 
@@ -289,7 +304,9 @@ function editedIn(draft: Draft): { title: boolean; body: boolean } {
  * After a refused save, the form starts from the task as it is now. A field
  * that the person changed keeps their text, and is marked so that the next
  * save sends it. A field that they did not touch takes the newer text, so
- * that the next save cannot put the old text back.
+ * that the next save cannot put the old text back. A body that the person
+ * changed stays in the form even when the newer body is too long for it,
+ * because only its mark is kept.
  */
 async function restartEdit(id: string): Promise<void> {
   const answer = await call('task.get', { id })
@@ -298,11 +315,10 @@ async function restartEdit(id: string): Promise<void> {
   update(editing, (now) => {
     if (now?.id !== id) return now
     const edited = editedIn(now)
-    const fresh: Draft = { id, title: drawable(task.title), body: drawable(task.body), titleWas: task.title, ...(bodyFits(task.body) ? { bodyWas: task.body } : {}) }
     return {
-      ...fresh,
+      ...draftOf(id, task.title, task.body),
       ...(edited.title ? { title: now.title } : {}),
-      ...(edited.body ? { body: now.body } : {}),
+      ...(edited.body ? { body: now.body, bodyStart: now.bodyStart, bodyMark: textMark(task.body) } : {}),
       ...(edited.title || edited.body ? { changed: { ...(edited.title ? { title: true } : {}), ...(edited.body ? { body: true } : {}) } } : {}),
     } as Draft
   })

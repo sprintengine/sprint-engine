@@ -313,8 +313,9 @@ takes the `workspaceId` the surface is open in:
 - `settings.get` (read) and `settings.set`.
 
 Three of these guard against a surface that has not caught up. `task.edit`
-takes `titleWas` and `bodyWas`, the text that the owner started editing
-from, and refuses to change a field that has changed since. `task.move`
+takes `titleWas`, the title that the owner started editing from, and
+`bodyMark`, a short mark of the body that they started from, and refuses to
+change a field that has changed since. `task.move`
 takes `from`, the lane that the owner saw the task in, for a move that only
 makes sense from there, and refuses it once the task has left that lane.
 `task.send-back` is refused unless the task is still in review and not

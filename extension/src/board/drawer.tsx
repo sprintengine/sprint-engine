@@ -154,8 +154,8 @@ function TaskMenu({ task }: { task: Task }) {
 }
 
 /** The form for the title and the body, in the body's place. A body too long for a Textarea keeps its text and is not edited here. */
-function EditForm({ task, draft }: { task: Task; draft: { title: string; body: string; bodyWas?: string } }) {
-  const bodyEditable = draft.bodyWas !== undefined
+function EditForm({ task, draft }: { task: Task; draft: { title: string; body: string; bodyMark?: string } }) {
+  const bodyEditable = draft.bodyMark !== undefined
   const save = () => saveEdit(task.id)
   return (
     <Stack gap="sm">

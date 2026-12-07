@@ -332,6 +332,25 @@ export function oneLine(text: string, max: number): string {
   return `${cut.trimEnd()}…`
 }
 
+/**
+ * A short mark of a text: its length and a 53-bit hash of it. The drawer
+ * sends the mark of the body that an edit started from, which stays small
+ * however long the body is, and the worker compares it with the body that it
+ * holds. It is not a secret, only a way to see that the text changed.
+ */
+export function textMark(text: string): string {
+  let h1 = 0xdeadbeef ^ text.length
+  let h2 = 0x41c6ce57 ^ text.length
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${text.length}-${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`
+}
+
 /** A pull request's address in one spelling, so a merge finds the task that linked it. */
 export function normaliseUrl(url: string): string {
   const trimmed = url.trim()

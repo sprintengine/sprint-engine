@@ -30,6 +30,7 @@ import {
   type StartRule,
   type Task,
   type TaskRow,
+  textMark,
   type Who,
 } from './model'
 import { type BoardStore, createBoardStore } from './store'
@@ -79,12 +80,13 @@ export type AddInput = {
 }
 
 /**
- * A change to a task's title, body or feature. `titleWas` and `bodyWas` are
- * the title and body that the owner started editing from: a change to a field
- * that changed since is refused, so that an edit never overwrites newer text
- * that the owner has not seen.
+ * A change to a task's title, body or feature. `titleWas` is the title that
+ * the owner started editing from, and `bodyMark` is the `textMark` of the
+ * body that they started from: a change to a field that changed since is
+ * refused, so that an edit never overwrites newer text that the owner has not
+ * seen.
  */
-export type EditInput = { title?: string; body?: string; feature?: string | null; titleWas?: string; bodyWas?: string }
+export type EditInput = { title?: string; body?: string; feature?: string | null; titleWas?: string; bodyMark?: string }
 
 export type TakeResult = { task: Task; already: boolean } | null
 
@@ -478,7 +480,7 @@ export function createEngine(deps: EngineDeps) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const changed = (input.title !== undefined && input.titleWas !== undefined && task.title !== input.titleWas) ||
-          (input.body !== undefined && input.bodyWas !== undefined && task.body !== input.bodyWas)
+          (input.body !== undefined && input.bodyMark !== undefined && textMark(task.body) !== input.bodyMark)
         if (changed) throw new OpError('conflict', `Task ${id} changed since you started editing it, so your text was not saved.`)
         const before = structuredClone(task)
         if (input.title !== undefined) task.title = input.title

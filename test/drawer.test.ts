@@ -8,7 +8,7 @@ import { mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
 import { bodyToDraw, chatTarget, linksOf, NOTES_SHOWN, notesOf } from '../extension/src/board/detail'
 import type { TaskDetail } from '../extension/src/methods'
-import type { Task } from '../extension/src/model'
+import { type Task, textMark } from '../extension/src/model'
 import { confirmDelete, heardDetail, openTaskDrawer, setTaskAgent } from '../extension/src/board/task-state'
 import * as panel from '../extension/src/panel'
 import { sampleBoard, sampleDetail } from '../extension/src/panel.check'
@@ -406,7 +406,7 @@ test('the title and the body are edited in the drawer, and only what changed is 
   const edits = view.studio.calls
     .filter((call) => (call.params as { method?: string }).method === 'task.edit')
     .map((call) => (call.params as { params: object }).params)
-  assert.deepEqual(edits, [{ id: 't1', body: 'New body, in **Markdown**.', bodyWas: 'Old body.', workspaceId: 'ws-app' }])
+  assert.deepEqual(edits, [{ id: 't1', body: 'New body, in **Markdown**.', bodyMark: textMark('Old body.'), workspaceId: 'ws-app' }])
 
   await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
   await view.type({ label: 'Title' }, 'New title', { replace: true, submit: true })
@@ -476,6 +476,26 @@ test('after a refused save, a field that the person did not touch takes the newe
   const task = await engine.get(ROOT, 't1')
   assert.equal(task.title, 'Newer name')
   assert.equal(task.body, 'My body.')
+  await view.unmount()
+})
+
+test('a body that the person changed stays in the form when a longer body replaced it elsewhere', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'Short', body: 'Short body.' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Short' })
+  await view.settled()
+  await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
+  await view.type({ label: 'Body' }, 'My body.', { replace: true })
+  await engine.edit(ROOT, 't1', { body: 'y'.repeat(20_000) }, owner)
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  assert.equal(view.valueOf({ label: 'Body' }), 'My body.')
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).body, 'My body.')
+  assert.deepEqual(view.errors, [])
   await view.unmount()
 })
 
