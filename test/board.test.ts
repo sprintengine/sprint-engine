@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
 import { moveCard } from '../extension/src/board/state'
-import { type CardContext, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
+import { type CardContext, FEATURE_NAME_MAX, FEATURES_SHOWN, featuresToDraw, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
 import type { BoardView } from '../extension/src/methods'
 import { type Lane, LIMITS, oneLine, type TaskRow } from '../extension/src/model'
 import * as panel from '../extension/src/panel'
@@ -512,16 +512,18 @@ function cost(tree: PanelTreeNode | null): { nodes: number; bytes: number } {
 /**
  * A board of `perLane` tasks in each lane, every card as costly as a card can
  * be: each field that reaches a card holds the most that the worker accepts,
- * in characters that JSON doubles ("), and every mark is on.
+ * in characters that JSON doubles ("), and every mark is on. It has
+ * `featureCount` features, each with the longest name, and the tasks are
+ * spread over them.
  */
-function bigBoard(perLane: number, now = Date.now()): BoardView {
+function bigBoard(perLane: number, now = Date.now(), featureCount = FEATURES_SHOWN + 30): BoardView {
   const board = sampleBoard(now)
   const quotes = (length: number) => '"'.repeat(length)
   // Ids are 1 to 128 of these characters (validate.agentId).
   const id128 = `a${'b'.repeat(127)}`
-  const feature = board.features[0]
-  assert.ok(feature)
-  feature.name = quotes(LIMITS.featureName)
+  const template = board.features[0]
+  assert.ok(template)
+  board.features = Array.from({ length: featureCount }, (_, i) => ({ ...template, id: `f${i + 1}`, name: quotes(LIMITS.featureName) }))
   let n = 0
   for (const lane of board.lanes) {
     lane.tasks = Array.from({ length: perLane }, () => {
@@ -532,7 +534,7 @@ function bigBoard(perLane: number, now = Date.now()): BoardView {
         lane: lane.lane,
         order: n,
         archived: false,
-        featureId: feature.id,
+        featureId: `f${(n % featureCount) + 1}`,
         holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: id128, model: id128, ownChat: true },
         cli: id128,
         model: id128,
@@ -553,7 +555,7 @@ function bigBoard(perLane: number, now = Date.now()): BoardView {
   return board
 }
 
-test('a board of 2,000 tasks draws inside the catalogue’s limits, with each lane’s real count and the rest named in its foot', async () => {
+test('a board of 2,000 tasks and 70 features draws inside the catalogue’s limits, with each lane’s real count and the rest named in its foot', async () => {
   const big = bigBoard(400)
   const view = await mountPanel(panel, { manifest, panelId: 'board', results: { 'worker.read': () => ({ ok: true, result: big }) } })
   await view.settled()
@@ -575,7 +577,24 @@ test('a board of 2,000 tasks draws inside the catalogue’s limits, with each la
   const done = lanes[4]
   const since = nodes(done ?? null, 'BoardCard').map((card) => Number(String(card.props.id).slice(1)))
   assert.deepEqual(since.slice(0, 3), [1601, 1602, 1603])
+  // The features list draws Everything and the most features it draws, each name cut short, and a sentence for the rest.
+  const rows = nodes(view.tree(), 'ListItem')
+  assert.equal(rows.length, FEATURES_SHOWN + 1)
+  assert.ok(rows.every((row) => String(row.props.title).length <= FEATURE_NAME_MAX))
+  assert.ok(view.find({ type: 'Text', text: '30 more features are not shown.' }))
   await view.unmount()
+})
+
+test('the feature list keeps drawing the feature that the board shows, even past the features it draws', () => {
+  const features = Array.from({ length: FEATURES_SHOWN + 5 }, (_, i) => ({ id: `f${i + 1}` }))
+  assert.deepEqual(featuresToDraw(features.slice(0, FEATURES_SHOWN), null), { features: features.slice(0, FEATURES_SHOWN), hidden: 0 })
+  const plain = featuresToDraw(features, null)
+  assert.equal(plain.features.length, FEATURES_SHOWN)
+  assert.equal(plain.hidden, 5)
+  const shown = featuresToDraw(features, `f${FEATURES_SHOWN + 3}`)
+  assert.equal(shown.features.length, FEATURES_SHOWN)
+  assert.equal(shown.features.at(-1)?.id, `f${FEATURES_SHOWN + 3}`)
+  assert.equal(shown.hidden, 5)
 })
 
 test('a card moved into Done goes on top, and a drop in a cut lane lands beside the card it was dropped by', async () => {

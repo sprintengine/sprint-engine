@@ -150,6 +150,40 @@ export function placeAmongAll(lanes: Lanes, id: string, lane: Lane, index: numbe
   return last ? others.indexOf(last) + 1 : others.length
 }
 
+// --- How many features the list draws ----------------------------------------
+//
+// A feature's row costs about three nodes and, with the longest name in
+// characters that JSON doubles, about 500 bytes. The board can hold any
+// number of features, so the list beside it draws only so many, with a
+// sentence under it for the rest, and a row's name is cut short. The full
+// name stays in the feature.
+
+/** The features that the list draws after Everything, in the order they were added. */
+export const FEATURES_SHOWN = 40
+/** The characters of a feature's name that its row draws. */
+export const FEATURE_NAME_MAX = 60
+
+/**
+ * What the feature list draws of the features, and how many it leaves out.
+ * The feature that the board shows is always drawn, in the last place when it
+ * would fall past the cap, so that the person can see what the board shows.
+ */
+export function featuresToDraw<T extends { id: string }>(features: readonly T[], shown: string | null): { features: T[]; hidden: number } {
+  if (features.length <= FEATURES_SHOWN) return { features: [...features], hidden: 0 }
+  let drawn = features.slice(0, FEATURES_SHOWN)
+  const current = shown === null ? undefined : features.find((feature) => feature.id === shown)
+  if (current && !drawn.includes(current)) drawn = [...features.slice(0, FEATURES_SHOWN - 1), current]
+  return { features: drawn, hidden: features.length - drawn.length }
+}
+
+/** The sentence under the feature list for the features that it does not draw. */
+export function hiddenFeatureWords(hidden: number): string {
+  return `${hidden} more ${hidden === 1 ? 'feature is' : 'features are'} not shown.`
+}
+
+/** A feature's name as its row draws it: on one line, cleared of control characters and cut short. */
+export const featureRowName = (name: string, id: string): string => oneLine(name, FEATURE_NAME_MAX) || id
+
 /** What a feature's progress counts: done, in review, in progress, and the rest. */
 export type Progress = { done: number; inReview: number; inProgress: number; remaining: number; total: number }
 
