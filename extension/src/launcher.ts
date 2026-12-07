@@ -477,7 +477,10 @@ export function createLauncher(deps: LauncherDeps) {
         await end('carried_on', 'BuildDog’s notice that a plan limit stopped the chat of this task went away before the limit reset, so the board left the chat alone.')
         continue
       }
-      if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
+      // BuildDog resumes it itself, or the chat works again with the notice
+      // gone. A chat that works while the same notice is still on it has not
+      // carried on from the stop, so it is resumed after the reset as usual.
+      if ((notice && (notice.resumeAt !== null || notice.failure)) || (!notice && WORKING.has(status))) {
         await end('carried_on')
         continue
       }

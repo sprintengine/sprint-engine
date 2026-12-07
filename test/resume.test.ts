@@ -362,3 +362,15 @@ test('a notice that went away before the reset, such as one the owner dismissed,
   await settled()
   assert.equal(sent().length, 0)
 })
+
+test('a chat that works while the same notice is still on it has not carried on, and is resumed after the reset', async () => {
+  const { engine, stop, reset, sent, ref, conversations, settled } = await working()
+  await stop()
+  conversations.setStatus(ref, 'active')
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  conversations.setStatus(ref, 'ready')
+  await settled()
+  await reset()
+  assert.equal(sent().length, 1)
+})
