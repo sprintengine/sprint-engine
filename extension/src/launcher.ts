@@ -117,7 +117,15 @@ export function createLauncher(deps: LauncherDeps) {
       for (const root of await boards.all()) await pump(root)
       return
     }
-    for (const root of await boards.all()) await engine.markMerged(root, job.url)
+    // A board that cannot be reached must not keep the others from hearing the merge.
+    for (const root of await boards.all()) {
+      try {
+        const { failed } = await engine.markMerged(root, job.url)
+        for (const task of failed) deps.log(`Sprint Engine could not move task ${task.id} to Done after its merge: ${task.message}`)
+      } catch (error) {
+        deps.log(`Sprint Engine could not record a merge on a board: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   // --- Places: how many of the board's chats are working now ---------------

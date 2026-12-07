@@ -13,6 +13,7 @@
 import type { ModuleStorageService } from '@builddog/extension-sdk'
 
 import {
+  ARCHIVE_KEY,
   type BoardIndex,
   type BoardSettings,
   DEFAULT_SETTINGS,
@@ -23,6 +24,7 @@ import {
   rowOf,
   SETTINGS_KEY,
   type Task,
+  type TaskRow,
   taskKey,
 } from './model'
 
@@ -70,6 +72,12 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
   const set = async (key: string, value: unknown): Promise<void> => {
     const result = await storage.set({ key, value, ...scope })
     if (!result.ok) {
+      if (result.code === 'value_too_large' && key === INDEX_KEY) {
+        throw new StoreError('too_large', 'The board’s index is full. Archive tasks in Done to make room.')
+      }
+      if (result.code === 'value_too_large' && key === ARCHIVE_KEY) {
+        throw new StoreError('too_large', 'The list of archived tasks is full, so no more tasks can be archived.')
+      }
       if (result.code === 'value_too_large') {
         throw new StoreError('too_large', `The record ${key} is too large to save. Shorten its body or start a new task.`)
       }
@@ -123,15 +131,25 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
     return index
   }
 
+  const writeMain = (index: BoardIndex) => set(INDEX_KEY, { ...index, rows: index.rows.filter((row) => !row.archived) })
+  const writeArchive = (index: BoardIndex) => set(ARCHIVE_KEY, { version: 1, rows: index.rows.filter((row) => row.archived) })
+
   return {
     root,
+    // The index in memory holds every row. In storage, archived rows live in
+    // their own key, so that the main index, which every list reads and every
+    // change writes, holds only the board's live tasks.
     async readIndex() {
-      const value = (await get(INDEX_KEY)) as BoardIndex | undefined
-      if (value && value.version === 1 && Array.isArray(value.rows)) return value
-      return rebuild()
+      const values = await getMany([INDEX_KEY, ARCHIVE_KEY])
+      const value = values[INDEX_KEY] as BoardIndex | undefined
+      if (!value || value.version !== 1 || !Array.isArray(value.rows)) return rebuild()
+      const archived = (values[ARCHIVE_KEY] as { rows?: TaskRow[] } | undefined)?.rows ?? []
+      const seen = new Set(value.rows.map((row) => row.id))
+      return { ...value, rows: [...value.rows, ...archived.filter((row) => !seen.has(row.id))] }
     },
     async writeIndex(index) {
-      await set(INDEX_KEY, index)
+      await writeArchive(index)
+      await writeMain(index)
     },
     async readTask(id) {
       return ((await get(taskKey(id))) as Task | undefined) ?? null
@@ -151,9 +169,14 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
       await set(taskKey(task.id), task)
       const row = rowOf(task)
       const at = index.rows.findIndex((existing) => existing.id === task.id)
+      const wasArchived = at !== -1 && index.rows[at]?.archived === true
       if (at === -1) index.rows.push(row)
       else index.rows[at] = row
-      await set(INDEX_KEY, index)
+      // The key that gains the row is written first, so that a write that
+      // fails between the two leaves the row in both, never in neither.
+      if (task.archived) await writeArchive(index)
+      await writeMain(index)
+      if (!task.archived && wasArchived) await writeArchive(index)
     },
     async readFeature(id) {
       return ((await get(featureKey(id))) as Feature | undefined) ?? null

@@ -200,6 +200,7 @@ export function renderTask(task: Task, caller: Caller, featureName?: string): st
     for (const link of task.links) lines.push(`- ${link.kind}: ${link.url}${link.title ? ` (${link.title})` : ''}`)
   }
   lines.push('', '## Log, oldest first', '')
+  if (task.logDropped) lines.push(`${task.logDropped} older ${task.logDropped === 1 ? 'note was' : 'notes were'} dropped to keep the task small.`, '')
   for (const note of task.log) {
     const head = `- ${when(note.at)}, ${describeWho(note.who)}:`
     if (/[\r\n\u2028\u2029]/.test(note.text)) lines.push(head, ...fenced(note.text).map((line) => `  ${line}`))
@@ -310,7 +311,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const input = read.fields(args, ['id', 'kind', 'url', 'title'])
       const id = read.taskId(input) as string
       const kind = read.linkKind(input.kind, 'kind')
-      const url = read.address(input.url, 'url')
+      const url = read.linkAddress(kind, input.url, 'url')
       const title = read.text(input, 'title', { max: LIMITS.linkTitle, oneLine: true })
       const root = await boards.rootForCall(caller.workspaceId)
       const task = await engine.link(root, id, { kind, url, ...(title ? { title } : {}) }, { kind: 'agent', caller })

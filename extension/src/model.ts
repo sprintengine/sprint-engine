@@ -86,6 +86,8 @@ export type Task = {
   order: number
   links: Link[]
   log: Note[]
+  /** How many of the oldest notes were dropped to keep the task small. */
+  logDropped?: number
   holder?: Holder
   start?: StartRule
   cli?: string
@@ -172,7 +174,13 @@ export const LIMITS = {
   url: 2_000,
   linkTitle: 200,
   featureName: 80,
-  links: 100,
+  links: 20,
+  pullRequests: 10,
+  pullRequestUrl: 300,
+  /** The most recent notes a task keeps; older ones are dropped and counted. */
+  notes: 200,
+  /** The bytes of JSON a task may take, under BuildDog's cap of 1 MB for one value. */
+  taskBytes: 900_000,
 } as const
 
 /** How long a chat the engine started may take to be recorded before the task counts as free again. */
@@ -185,6 +193,8 @@ export function emptyIndex(): BoardIndex {
 export const taskKey = (id: string): string => `task.${id}`
 export const featureKey = (id: string): string => `feature.${id}`
 export const INDEX_KEY = 'index'
+/** The rows of archived tasks, kept apart so that the main index stays small. */
+export const ARCHIVE_KEY = 'archived'
 export const SETTINGS_KEY = 'settings'
 
 /**

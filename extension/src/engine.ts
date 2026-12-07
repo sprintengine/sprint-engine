@@ -104,6 +104,15 @@ const notDueYet = (task: Task): string =>
     ? `Task ${task.id} starts at ${new Date(task.start.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, and cannot be taken before then.`
     : `Task ${task.id} waits for its CLI's plan limit to reset, and cannot be taken before then.`
 
+// The index keeps every task's pull requests, so their number is capped too.
+function checkLinks(links: readonly Link[]): void {
+  if (links.length > LIMITS.links) throw new OpError('invalid', `A task keeps at most ${LIMITS.links} links.`)
+  const pullRequests = links.filter((link) => link.kind === 'pull_request').length
+  if (pullRequests > LIMITS.pullRequests) {
+    throw new OpError('invalid', `A task keeps at most ${LIMITS.pullRequests} pull requests. Add a new task for more work.`)
+  }
+}
+
 const emptyCounts = (): Record<Lane, number> => ({ triage: 0, ready: 0, in_progress: 0, in_review: 0, done: 0 })
 
 /** Whether a Ready task's start rule lets it start now. */
@@ -180,7 +189,20 @@ export function createEngine(deps: EngineDeps) {
     return task
   }
 
+  // A task keeps its most recent notes, within a size that can always be saved.
+  const trimLog = (task: Task): void => {
+    let drop = Math.max(0, task.log.length - LIMITS.notes)
+    const bytes = () => Buffer.byteLength(JSON.stringify(task))
+    if (drop > 0) task.log.splice(0, drop)
+    while (task.log.length > 1 && bytes() > LIMITS.taskBytes) {
+      task.log.shift()
+      drop += 1
+    }
+    if (drop > 0) task.logDropped = (task.logDropped ?? 0) + drop
+  }
+
   const save = async (store: BoardStore, index: BoardIndex, commits: Commit[], before: Task | null, after: Task) => {
+    trimLog(after)
     after.updatedAt = deps.now()
     await store.saveTask(index, after)
     commits.push({ root: store.root, before, after })
@@ -362,6 +384,7 @@ export function createEngine(deps: EngineDeps) {
           createdAt: now,
           updatedAt: now,
         }
+        checkLinks(task.links)
         index.nextTask = number + 1
         if (input.feature) task.featureId = await featureFor(store, index, input.feature)
         if (input.cli) task.cli = input.cli
@@ -530,15 +553,14 @@ export function createEngine(deps: EngineDeps) {
         if (existing) {
           existing.kind = link.kind
           if (link.title) existing.title = link.title
+          checkLinks(task.links)
         } else {
-          if (task.links.length >= LIMITS.links) {
-            throw new OpError('invalid', `A task keeps at most ${LIMITS.links} links.`)
-          }
           const added: Link = { kind: link.kind, url: link.url.trim(), addedAt: deps.now() }
           if (link.title) added.title = link.title
           task.links.push(added)
           if (link.kind === 'pull_request') note(task, whoOf(actor), `Linked the pull request ${added.url}.`)
         }
+        checkLinks(task.links)
         await save(store, index, commits, before, task)
         return task
       })
@@ -663,17 +685,23 @@ export function createEngine(deps: EngineDeps) {
         const wanted = normaliseUrl(url)
         const rows = index.rows.filter((row) => row.lane !== 'done' && row.pullRequests.includes(wanted))
         const moved: Task[] = []
+        const failed: Array<{ id: string; message: string }> = []
         for (const row of rows) {
-          const task = await store.readTask(row.id)
-          if (!task || task.merged?.includes(wanted)) continue
-          const before = structuredClone(task)
-          moveTo(index, task, 'done')
-          task.merged = [...(task.merged ?? []), wanted]
-          note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
-          await save(store, index, commits, before, task)
-          moved.push(task)
+          // One task that cannot be saved must not keep the others from hearing the merge.
+          try {
+            const task = await store.readTask(row.id)
+            if (!task || task.merged?.includes(wanted)) continue
+            const before = structuredClone(task)
+            moveTo(index, task, 'done')
+            task.merged = [...(task.merged ?? []), wanted]
+            note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
+            await save(store, index, commits, before, task)
+            moved.push(task)
+          } catch (error) {
+            failed.push({ id: row.id, message: error instanceof Error ? error.message : String(error) })
+          }
         }
-        return moved
+        return { moved, failed }
       })
     },
 

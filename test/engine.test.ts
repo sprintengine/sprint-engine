@@ -25,12 +25,12 @@ function setup() {
 
 // Storage whose writes to one key fail while `failing` holds that key.
 function flakyStorage(storage: ModuleStorageService) {
-  const state = { failing: null as string | null }
+  const state = { failing: null as string | null, code: 'io' }
   const flaky = new Proxy(storage, {
     get(target, name, receiver) {
       if (name === 'set') {
         return async (input: Parameters<ModuleStorageService['set']>[0]) =>
-          input.key === state.failing ? { ok: false, code: 'io', message: 'The disk is full.' } : target.set(input)
+          input.key === state.failing ? { ok: false, code: state.code, message: 'The disk is full.' } : target.set(input)
       }
       return Reflect.get(target, name, receiver)
     },
@@ -328,4 +328,72 @@ test('a task whose start is not due cannot be taken by id, nor reserved by the l
   await engine.setStart(ROOT, 't1', { kind: 'at', at: 1_000_000 + 60_000 })
   tick(60_000)
   assert.ok(await engine.markLaunching(ROOT, 't1', 'c3'))
+})
+
+test('a task keeps at most 20 links, of which at most 10 pull requests', async () => {
+  const { engine } = setup()
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  for (let i = 1; i <= 10; i += 1) await engine.link(ROOT, 't1', { kind: 'pull_request', url: `https://forge.example/r/pull/${i}` }, { kind: 'owner' })
+  await rejectsWith(engine.link(ROOT, 't1', { kind: 'pull_request', url: 'https://forge.example/r/pull/11' }, { kind: 'owner' }), 'invalid')
+  for (let i = 1; i <= 10; i += 1) await engine.link(ROOT, 't1', { kind: 'other', url: `https://example.com/${i}` }, { kind: 'owner' })
+  await rejectsWith(engine.link(ROOT, 't1', { kind: 'mockup', url: 'https://example.com/m' }, { kind: 'owner' }), 'invalid')
+  // Turning an existing link into a pull request counts too.
+  await rejectsWith(engine.link(ROOT, 't1', { kind: 'pull_request', url: 'https://example.com/1' }, { kind: 'owner' }), 'invalid')
+  assert.equal((await engine.get(ROOT, 't1')).links.length, 20)
+})
+
+test('archived rows are kept out of the main index key', async () => {
+  const { engine, fake } = setup()
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  await engine.add(ROOT, { title: 'B' }, { kind: 'owner' })
+  await engine.archive(ROOT, 't1', true, { kind: 'owner' })
+  const main = fake.services.storage.peek('index', ROOT) as { rows: Array<{ id: string }> }
+  const archived = fake.services.storage.peek('archived', ROOT) as { rows: Array<{ id: string }> }
+  assert.deepEqual(main.rows.map((row) => row.id), ['t2'])
+  assert.deepEqual(archived.rows.map((row) => row.id), ['t1'])
+  assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t1', 't2'])
+  await engine.archive(ROOT, 't1', false, { kind: 'owner' })
+  assert.equal((fake.services.storage.peek('archived', ROOT) as { rows: unknown[] }).rows.length, 0)
+  assert.equal((fake.services.storage.peek('index', ROOT) as { rows: unknown[] }).rows.length, 2)
+})
+
+test('a full index is said as such', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const { flaky, state } = flakyStorage(getModuleStorage(fake.host))
+  const engine = createEngine({ storage: flaky, now: () => 1_000_000 })
+  state.failing = 'index'
+  state.code = 'value_too_large'
+  await assert.rejects(engine.add(ROOT, { title: 'A' }, { kind: 'owner' }), /The board’s index is full\. Archive tasks in Done to make room\./)
+})
+
+test('a task keeps its most recent notes, and can always be saved', async () => {
+  const { engine } = setup()
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  for (let i = 1; i <= 205; i += 1) await engine.note(ROOT, 't1', `Note ${i}.`, { kind: 'owner' })
+  let task = await engine.get(ROOT, 't1')
+  assert.equal(task.log.length, 200)
+  assert.equal(task.logDropped, 6)
+  assert.equal(task.log.at(-1)?.text, 'Note 205.')
+
+  // Long notes of characters that take three bytes each would pass the cap of 1 MB.
+  for (let i = 1; i <= 100; i += 1) await engine.note(ROOT, 't1', '€'.repeat(4000), { kind: 'owner' })
+  task = await engine.get(ROOT, 't1')
+  assert.ok(Buffer.byteLength(JSON.stringify(task)) <= 900_000)
+  assert.ok((task.logDropped ?? 0) > 6)
+})
+
+test('one task that cannot be saved does not keep the others from hearing a merge', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const { flaky, state } = flakyStorage(getModuleStorage(fake.host))
+  const engine = createEngine({ storage: flaky, now: () => 1_000_000 })
+  const url = 'https://github.com/owner/repo/pull/42'
+  for (const title of ['A', 'B']) {
+    const task = await engine.add(ROOT, { title }, { kind: 'owner' })
+    await engine.link(ROOT, task.id, { kind: 'pull_request', url }, { kind: 'owner' })
+  }
+  state.failing = 'task.t1'
+  const { moved, failed } = await engine.markMerged(ROOT, url)
+  assert.deepEqual(moved.map((task) => task.id), ['t2'])
+  assert.deepEqual(failed.map((task) => task.id), ['t1'])
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
 })

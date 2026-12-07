@@ -15,7 +15,7 @@ by whom, and what needs you.
 
 A task has a title, which is the only thing it needs. It can also have a
 Markdown body, a feature, links (to a pull request, a mock-up, a chat or
-anything else), a log of notes that only grows, the chat that holds it, a
+anything else), a log of notes, the chat that holds it, a
 start time, a CLI and model of its own, and a one-line question for you while
 it is in review. Tasks can be archived.
 
@@ -142,7 +142,20 @@ checkout.
 
 Each task is one stored value, and so is each feature. Beside them an index
 keeps one short row per task, so listing the board reads one value and never a
-task's body. A lost index is rebuilt from the tasks.
+task's body. Archived tasks have their rows in a value of their own. A lost
+index is rebuilt from the tasks.
+
+BuildDog caps one stored value at 1 MB, so a task stays well under it. A task
+keeps at most 20 links, of which at most 10 are pull requests, and a pull
+request's address is an https address of at most 300 characters. A task's log
+keeps its 200 most recent notes and says how many older ones were dropped. The
+index grows with the number of tasks that are not archived. When it is full,
+the board says so, and archiving tasks in Done makes room.
+
+A change writes the task first and the index second. If the second write
+fails, or the worker stops between the two, the task's own record wins: the
+next read of that task repairs its row, and a new task never takes the id of
+one that the index lost.
 
 ## How a take stays atomic
 

@@ -89,6 +89,19 @@ export function address(value: unknown, key: string): string {
   return trimmed
 }
 
+/**
+ * Checks a link's address for its kind. A pull request is an https address of
+ * at most LIMITS.pullRequestUrl characters, whatever forge it is on, because
+ * every task's pull requests are kept in the board's index.
+ */
+export function linkAddress(kind: LinkKind, value: unknown, key: string): string {
+  const url = address(value, key)
+  if (kind !== 'pull_request') return url
+  if (new URL(url).protocol !== 'https:') throw new InputError(`"${key}" must be an https address for a pull request.`)
+  if (url.length > LIMITS.pullRequestUrl) throw new InputError(`"${key}" has at most ${LIMITS.pullRequestUrl} characters for a pull request.`)
+  return url
+}
+
 export function linkKind(value: unknown, key: string): LinkKind {
   if (typeof value !== 'string' || !(LINK_KINDS as readonly string[]).includes(value)) {
     throw new InputError(`"${key}" must be one of ${LINK_KINDS.map((kind) => `"${kind}"`).join(', ')}.`)
@@ -98,10 +111,8 @@ export function linkKind(value: unknown, key: string): LinkKind {
 
 export function link(value: unknown, where: string): { kind: LinkKind; url: string; title?: string } {
   const input = fields(value, ['kind', 'url', 'title'])
-  const result: { kind: LinkKind; url: string; title?: string } = {
-    kind: linkKind(input.kind, `${where}.kind`),
-    url: address(input.url, `${where}.url`),
-  }
+  const kind = linkKind(input.kind, `${where}.kind`)
+  const result: { kind: LinkKind; url: string; title?: string } = { kind, url: linkAddress(kind, input.url, `${where}.url`) }
   const title = text(input, 'title', { max: LIMITS.linkTitle, oneLine: true })
   if (title) result.title = title
   return result
