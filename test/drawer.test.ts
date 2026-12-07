@@ -456,6 +456,29 @@ test('a save sends only the fields that the person changed, and never overwrites
   await view.unmount()
 })
 
+test('after a refused save, a field that the person did not touch takes the newer text, and the second save keeps it', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'First name', body: 'First body.' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'First name' })
+  await view.settled()
+  await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
+  await view.type({ label: 'Body' }, 'My body.', { replace: true })
+  // Both fields change elsewhere while the person edits only the body.
+  await engine.edit(ROOT, 't1', { title: 'Newer name', body: 'Newer body.' }, owner)
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  assert.equal(view.valueOf({ label: 'Title' }), 'Newer name')
+  assert.equal(view.valueOf({ label: 'Body' }), 'My body.')
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.title, 'Newer name')
+  assert.equal(task.body, 'My body.')
+  await view.unmount()
+})
+
 test('a body too long for the form keeps its text, and only the title can be edited', async () => {
   const { engine, owner, view } = await open()
   await engine.add(ROOT, { title: 'Long', body: 'x'.repeat(20_000) }, owner)

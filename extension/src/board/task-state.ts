@@ -42,8 +42,11 @@ export const startChoice = atom<{ id: string; choice: 'at' } | null>(null)
  * The title and body that the person is editing in the drawer, for one task,
  * with the title and body that the edit started from, as the task held them.
  * A body too long for the form has no starting value, because it is never sent.
+ * `changed` names the fields that the person had changed when a save was
+ * refused, because from then on they are compared with newer text.
  */
-export const editing = atom<{ id: string; title: string; body: string; titleWas: string; bodyWas?: string } | null>('board.editing', null)
+export type Draft = { id: string; title: string; body: string; titleWas: string; bodyWas?: string; changed?: { title?: true; body?: true } }
+export const editing = atom<Draft | null>('board.editing', null)
 /** The note that the person is writing to send a task back from review. */
 export const reply = atom<{ id: string; text: string } | null>('board.reply', null)
 /**
@@ -256,8 +259,9 @@ export async function saveEdit(id: string): Promise<void> {
     return
   }
   const change: { title?: string; titleWas?: string; body?: string; bodyWas?: string } = {}
-  if (title !== drawable(draft.titleWas).trim()) Object.assign(change, { title, titleWas: draft.titleWas })
-  if (draft.bodyWas !== undefined && draft.body !== drawable(draft.bodyWas)) Object.assign(change, { body: draft.body, bodyWas: draft.bodyWas })
+  const edited = editedIn(draft)
+  if (edited.title) Object.assign(change, { title, titleWas: draft.titleWas })
+  if (edited.body) Object.assign(change, { body: draft.body, bodyWas: draft.bodyWas })
   if (change.title !== undefined || change.body !== undefined) {
     const number = ++started
     const answer = await call('task.edit', { id, ...change })
@@ -273,14 +277,35 @@ export async function saveEdit(id: string): Promise<void> {
   void refresh()
 }
 
-/** After a refused save, the form starts from the task as it is now, and keeps the person's text. */
+/** The fields that the person changed: those that differ from where the edit started, and those marked when a save was refused. */
+function editedIn(draft: Draft): { title: boolean; body: boolean } {
+  return {
+    title: draft.changed?.title === true || draft.title.trim() !== drawable(draft.titleWas).trim(),
+    body: draft.bodyWas !== undefined && (draft.changed?.body === true || draft.body !== drawable(draft.bodyWas)),
+  }
+}
+
+/**
+ * After a refused save, the form starts from the task as it is now. A field
+ * that the person changed keeps their text, and is marked so that the next
+ * save sends it. A field that they did not touch takes the newer text, so
+ * that the next save cannot put the old text back.
+ */
 async function restartEdit(id: string): Promise<void> {
   const answer = await call('task.get', { id })
   if (!answer.ok) return
   const task = answer.result
-  update(editing, (now) =>
-    now?.id === id ? { id, title: now.title, body: now.body, titleWas: task.title, ...(bodyFits(task.body) ? { bodyWas: task.body } : {}) } : now,
-  )
+  update(editing, (now) => {
+    if (now?.id !== id) return now
+    const edited = editedIn(now)
+    const fresh: Draft = { id, title: drawable(task.title), body: drawable(task.body), titleWas: task.title, ...(bodyFits(task.body) ? { bodyWas: task.body } : {}) }
+    return {
+      ...fresh,
+      ...(edited.title ? { title: now.title } : {}),
+      ...(edited.body ? { body: now.body } : {}),
+      ...(edited.title || edited.body ? { changed: { ...(edited.title ? { title: true } : {}), ...(edited.body ? { body: true } : {}) } } : {}),
+    } as Draft
+  })
 }
 
 /**
