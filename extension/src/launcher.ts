@@ -194,7 +194,7 @@ export function createLauncher(deps: LauncherDeps) {
   /** The Ready tasks the board may start now, in the owner's order. */
   const startable = (index: BoardIndex, settings: BoardSettings, now: number): TaskRow[] =>
     index.rows
-      .filter((row) => row.lane === 'ready' && !row.archived && !row.holder)
+      .filter((row) => row.lane === 'ready' && !row.archived && !row.holder && !row.stopping?.length)
       .filter((row) => !launchIsActive(row) && !row.launch?.failed)
       .filter((row) => startIsDue(row.start, now))
       // A start rule is the owner's explicit wish for that task, so it holds

@@ -429,3 +429,19 @@ test('the first read of a board in a run lists a task whose row was lost, and dr
   const stored = fake.services.storage.peek('index', ROOT) as { rows: Array<{ id: string }> }
   assert.deepEqual(stored.rows.map((row) => row.id).sort(), ['t1', 't3'])
 })
+
+test('while the chat that a task was taken from is still stopping, nothing takes or reserves the task', async () => {
+  const { engine } = setup()
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
+  await engine.take(ROOT, 't1', alice, { ownChat: true })
+  await engine.move(ROOT, 't1', 'ready', 0, { kind: 'owner' })
+  assert.deepEqual((await engine.get(ROOT, 't1')).stopping, [{ workspaceId: 'ws-a', agentId: 'agent-a' }])
+
+  await assert.rejects(engine.take(ROOT, 't1', bob, { ownChat: false }), /still being stopped/)
+  assert.equal(await engine.take(ROOT, undefined, bob, { ownChat: false }), null)
+  assert.equal(await engine.markLaunching(ROOT, 't1', 'c1'), null)
+
+  await engine.clearStopping(ROOT, 't1', 'agent-a')
+  assert.ok(await engine.markLaunching(ROOT, 't1', 'c2'))
+})

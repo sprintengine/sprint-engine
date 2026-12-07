@@ -94,8 +94,9 @@ try again until you move the task out of Ready and back.
 
 When you move a task back to Ready or Triage, or archive it, while a chat that
 the board started holds it, the board stops that chat. The chat keeps its
-place among the number of agents until BuildDog confirms that it stopped, so a
-retry never runs beside the chat it replaces.
+place among the number of agents until BuildDog confirms that it stopped.
+Until then, no agent can take the task and the board starts no chat for it, so
+a retry never runs beside the chat it replaces.
 
 ## Plan limits
 

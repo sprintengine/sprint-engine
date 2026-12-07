@@ -98,6 +98,11 @@ export function whoOf(actor: Actor): Who {
   }
 }
 
+// While a chat that the owner took a task away from is still being stopped,
+// nothing new takes the task, so that chat can never hold it again.
+const stillStopping = (id: string): string =>
+  `The chat that worked on task ${id} is still being stopped, so the task cannot be taken yet. Try again in a minute.`
+
 const notDueYet = (task: Task): string =>
   task.start?.kind === 'at'
     ? `Task ${task.id} starts at ${new Date(task.start.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, and cannot be taken before then.`
@@ -489,10 +494,11 @@ export function createEngine(deps: EngineDeps) {
           }
           // The chat that the board started for a task already holds it by
           // now (the call waits for the launch), so this refuses only others.
+          if (task.stopping?.length) throw new OpError('conflict', stillStopping(task.id))
           if (!startIsDue(task.start, now)) throw new OpError('conflict', notDueYet(task))
         } else {
           const free = (row: TaskRow | Task) =>
-            row.lane === 'ready' && !row.archived && !row.holder && startIsDue(row.start, now) && !launchIsActive(row)
+            row.lane === 'ready' && !row.archived && !row.holder && !row.stopping?.length && startIsDue(row.start, now) && !launchIsActive(row)
           const candidates = index.rows.filter(free).sort((a, b) => a.order - b.order)
           let found: Task | undefined
           // The row may be behind its task: decide on the task's own record.
@@ -539,6 +545,9 @@ export function createEngine(deps: EngineDeps) {
         const now = deps.now()
         if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task)) return null
         if (task.launch?.failed) return null
+        // A chat that worked on the task is still being stopped: no second one
+        // starts beside it.
+        if (task.stopping?.length) return null
         // The owner may have postponed the task, or turned pick-up off, while
         // the launcher was deciding: decide again under the lock.
         const settings = await store.readSettings()
