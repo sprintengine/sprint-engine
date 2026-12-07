@@ -2,16 +2,20 @@
 // by hand: a pull request source that merges on request, and a limit source
 // whose limits a test sets.
 
+import { normaliseUrl } from '../extension/src/model'
 import type { LimitSource, LimitState, MergedPullRequest, PullRequestSource } from '../extension/src/sources'
 
 export type FakePullRequests = PullRequestSource & {
   watched: Array<{ url: string; workspaceId: string | undefined }>
+  /** Merges a pull request, and tells whoever listens. */
   merge(url: string): void
 }
 
-export function fakePullRequests(): FakePullRequests {
+/** Pull requests; those named in `merged` merged before the test began. */
+export function fakePullRequests(merged: readonly string[] = []): FakePullRequests {
   const listeners = new Set<(merged: MergedPullRequest) => void>()
   const watched: FakePullRequests['watched'] = []
+  const done = new Set(merged.map(normaliseUrl))
   return {
     watched,
     watch(url, workspaceId) {
@@ -21,7 +25,11 @@ export function fakePullRequests(): FakePullRequests {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    async state(url) {
+      return done.has(normaliseUrl(url)) ? 'merged' : 'open'
+    },
     merge(url) {
+      done.add(normaliseUrl(url))
       for (const listener of listeners) listener({ url })
     },
   }

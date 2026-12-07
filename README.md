@@ -130,7 +130,9 @@ that no chat holds goes back to Ready.
 
 When an agent links a pull request, the board asks BuildDog to watch it. When
 BuildDog says it merged, every task that links it moves to Done, and the log
-says so. A merge moves a task only once. If you move a task out of Done after
+says so. When BuildDog starts, the board watches the pull request of every
+task that is not Done again, and asks where each one stands, so a pull request
+that merged while BuildDog was closed is caught up then. A merge moves a task only once. If you move a task out of Done after
 its pull request merged, the board leaves it where you put it.
 
 ## Where the board is kept

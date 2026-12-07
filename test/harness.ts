@@ -6,21 +6,35 @@ import type { McpConnectionMetadata, McpToolResult } from '@builddog/extension-s
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
 import { createWorker } from '../extension/src/main'
-import { fakeLimits, fakePullRequests } from './doubles'
+import { type FakePullRequests, fakeLimits, fakePullRequests } from './doubles'
 import { manifest } from './manifest'
 
 export const ROOT = '/Users/dev/projects/app'
 
-export async function setup(options: { limitClis?: string[] } = {}) {
-  let clock = Date.UTC(2026, 11, 7, 9, 0)
+type SetupOptions = {
+  limitClis?: string[]
+  /** What an earlier run left in storage, for a test of the app opening again. */
+  storage?: { global?: Record<string, unknown>; workspaces?: Record<string, Record<string, unknown>> }
+  clock?: number
+  pullRequests?: FakePullRequests
+  capabilities?: readonly string[]
+  /** Runs before the worker starts, as the app would have done before it closed. */
+  before?: (fake: ReturnType<typeof createFakeMainHost>) => Promise<void>
+}
+
+export async function setup(options: SetupOptions = {}) {
+  let clock = options.clock ?? Date.UTC(2026, 11, 7, 9, 0)
   const fake = createFakeMainHost({
     manifest,
     workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }],
     now: () => clock,
+    ...(options.storage ? { storage: options.storage } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
   })
   // A chat in a worktree needs a git repository.
   fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
-  const pullRequests = fakePullRequests()
+  await options.before?.(fake)
+  const pullRequests = options.pullRequests ?? fakePullRequests()
   const limits = fakeLimits(options.limitClis)
   const worker = createWorker(fake.host, {
     now: () => clock,
@@ -55,3 +69,15 @@ export const asChat = (ref: { workspaceId: string; agentId: string }, cliId = 'c
   cliId,
   ...ref,
 })
+
+/**
+ * The app opening again after it was closed for `closedFor` ms: a new host and
+ * worker on what the first run left in storage. The first worker is stopped.
+ */
+export async function reopen(first: Awaited<ReturnType<typeof setup>>, closedFor: number, options: Omit<SetupOptions, 'storage' | 'clock'> = {}) {
+  await first.settled()
+  first.worker.launcher.stop()
+  const store = first.fake.services.storage
+  const copy = (root?: string) => Object.fromEntries(store.keys(root).map((key) => [key, store.peek(key, root)]))
+  return setup({ ...options, clock: first.now() + closedFor, storage: { global: copy(), workspaces: { [ROOT]: copy(ROOT) } } })
+}

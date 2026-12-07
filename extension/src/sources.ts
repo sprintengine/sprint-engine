@@ -9,11 +9,16 @@ import type { MainHost } from '@builddog/extension-sdk'
 /** A pull request the app saw merge. */
 export type MergedPullRequest = { url: string; mergedAt?: number }
 
+/** Where a pull request stands, as far as the app knows. */
+export type PullRequestState = 'open' | 'merged' | 'closed' | 'unknown'
+
 export type PullRequestSource = {
   /** Asks the app to watch a pull request that a task links, so its merge is reported. */
   watch(url: string, workspaceId: string | undefined): void
   /** Hears each merge of a watched pull request. Returns the unsubscriber. */
   onMerged(listener: (merged: MergedPullRequest) => void): () => void
+  /** Where a pull request stands now, so that a merge while the app was closed is caught at start. */
+  state(url: string): Promise<PullRequestState>
 }
 
 /** Where a plan limit stands for one CLI and model. */
@@ -38,7 +43,7 @@ export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known
 
 /** A pull request source that never reports a merge: the stand-in until the SDK has the service. */
 export function silentPullRequests(): PullRequestSource {
-  return { watch: () => {}, onMerged: () => () => {} }
+  return { watch: () => {}, onMerged: () => () => {}, state: async () => 'unknown' }
 }
 
 /** A limit source that knows no limits: the stand-in until the SDK has the service. */
@@ -53,8 +58,9 @@ export function unknownLimits(): LimitSource {
  * limit service, adapt them here, behind `studio.supports(...)` so an older
  * BuildDog keeps working with the stand-ins:
  *
- *   - pull requests: `watch` asks the service to follow the address, and
- *     `onMerged` forwards its merge events;
+ *   - pull requests: `watch` asks the service to follow the address,
+ *     `onMerged` forwards its merge events, and `state` answers where a pull
+ *     request stands now;
  *   - limits: `current` answers from the service's latest report for the CLI
  *     and model, `supported` lists the CLIs it reports (Claude Code and Codex
  *     today), and `onChange` forwards its change events.

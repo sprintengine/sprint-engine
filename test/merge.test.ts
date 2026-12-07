@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { asChat, ROOT, setup } from './harness'
+import { fakePullRequests } from './doubles'
+import { asChat, ROOT, reopen, setup } from './harness'
 
 const PR = 'https://github.com/owner/repo/pull/42'
 
@@ -94,4 +95,23 @@ test('the next task starts once the chat whose pull request merged stops working
   fake.services.conversations.setStatus(chat, 'ready')
   await settled()
   assert.equal(chats().length, 2)
+})
+
+test('after a restart, open pull requests are watched again, and a merge while the app was closed is caught up', async () => {
+  const first = await setup()
+  await first.engine.add(ROOT, { title: 'Merged while closed' }, first.owner)
+  await first.engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, first.owner)
+  const open = 'https://github.com/owner/repo/pull/43'
+  await first.engine.add(ROOT, { title: 'Still open' }, first.owner)
+  await first.engine.link(ROOT, 't2', { kind: 'pull_request', url: open }, first.owner)
+  await first.engine.add(ROOT, { title: 'Done already' }, first.owner)
+  await first.engine.link(ROOT, 't3', { kind: 'pull_request', url: 'https://github.com/owner/repo/pull/44' }, first.owner)
+  await first.engine.move(ROOT, 't3', 'done', undefined, first.owner)
+
+  const pullRequests = fakePullRequests([PR])
+  const next = await reopen(first, 3_600_000, { pullRequests })
+  await next.settled()
+  assert.deepEqual(pullRequests.watched.map((watch) => watch.url).sort(), [PR, open])
+  assert.equal((await next.engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await next.engine.get(ROOT, 't2')).lane, 'triage')
 })

@@ -5,12 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createFakeMainHost } from '@builddog/extension-sdk/testing'
-
-import { createWorker } from '../extension/src/main'
-import { fakeLimits, fakePullRequests } from './doubles'
-import { asChat, ROOT, setup, textOf } from './harness'
-import { manifest } from './manifest'
+import { asChat, ROOT, reopen, setup, textOf } from './harness'
 
 test('with pick-up off, a Ready task waits for an agent to take it', async () => {
   const { engine, owner, settled, chats } = await setup()
@@ -217,32 +212,14 @@ test('a start time that passed while the app was closed starts when the app open
   const first = await setup()
   await first.engine.add(ROOT, { title: 'Overnight', lane: 'ready' }, first.owner)
   await first.engine.setStart(ROOT, 't1', { kind: 'at', at: first.now() + 8 * 3_600_000 })
-  await first.settled()
-  first.worker.launcher.stop()
-
   // The app was closed overnight. Its storage is what the board left.
-  const clock = first.now() + 9 * 3_600_000
-  const copy = (root?: string) =>
-    Object.fromEntries(first.fake.services.storage.keys(root).map((key) => [key, first.fake.services.storage.peek(key, root)]))
-  const fake = createFakeMainHost({
-    manifest,
-    workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }],
-    storage: { global: copy(), workspaces: { [ROOT]: copy(ROOT) } },
-    now: () => clock,
-  })
-  fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
-  const worker = createWorker(fake.host, {
-    now: () => clock,
-    ticking: false,
-    sources: { pullRequests: fakePullRequests(), limits: fakeLimits() },
-    projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),
-  })
-  await worker.launcher.settled()
-  assert.equal(fake.services.conversations.all().length, 1)
-  assert.equal((await worker.engine.get(ROOT, 't1')).lane, 'in_progress')
-  worker.launcher.tick()
-  await worker.launcher.settled()
-  assert.equal(fake.services.conversations.all().length, 1)
+  const next = await reopen(first, 9 * 3_600_000)
+  await next.settled()
+  assert.equal(next.chats().length, 1)
+  assert.equal((await next.engine.get(ROOT, 't1')).lane, 'in_progress')
+  next.worker.launcher.tick()
+  await next.settled()
+  assert.equal(next.chats().length, 1)
 })
 
 test('a start time needs no CLI of its own: the board’s default applies, or BuildDog’s', async () => {

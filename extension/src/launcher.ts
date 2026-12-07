@@ -42,6 +42,7 @@ type Job =
   | { kind: 'pump'; root: string }
   | { kind: 'pump-all' }
   | { kind: 'merged'; url: string }
+  | { kind: 'catch-up' }
 
 /**
  * How long after a plan limit's reset a waiting task starts, so that it does
@@ -117,13 +118,49 @@ export function createLauncher(deps: LauncherDeps) {
       for (const root of await boards.all()) await pump(root)
       return
     }
+    if (job.kind === 'catch-up') {
+      for (const root of await boards.all()) {
+        try {
+          await catchUp(root)
+        } catch (error) {
+          deps.log(`Sprint Engine could not catch up a board after it started: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      return
+    }
+    await mergedEverywhere(job.url)
+  }
+
+  const recordMerge = async (root: string, url: string): Promise<void> => {
+    const { failed } = await engine.markMerged(root, url)
+    for (const task of failed) deps.log(`Sprint Engine could not move task ${task.id} to Done after its merge: ${task.message}`)
+  }
+
+  const mergedEverywhere = async (url: string): Promise<void> => {
     // A board that cannot be reached must not keep the others from hearing the merge.
     for (const root of await boards.all()) {
       try {
-        const { failed } = await engine.markMerged(root, job.url)
-        for (const task of failed) deps.log(`Sprint Engine could not move task ${task.id} to Done after its merge: ${task.message}`)
+        await recordMerge(root, url)
       } catch (error) {
         deps.log(`Sprint Engine could not record a merge on a board: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+
+  // --- After a start: what happened while the app was closed --------------
+  //
+  // The app's watch on a pull request does not outlive it, and a merge while
+  // it was closed is never sent as an event. So at start, every pull request
+  // of a task that is not Done is watched again, and one that merged in the
+  // meantime is recorded now.
+
+  const catchUp = async (root: string): Promise<void> => {
+    const index = await engine.readIndex(root)
+    for (const row of index.rows) {
+      if (row.lane === 'done') continue
+      for (const url of row.pullRequests) {
+        deps.pullRequests.watch(url, row.holder?.workspaceId)
+        if ((await deps.pullRequests.state(url)) === 'merged') await recordMerge(root, url)
       }
     }
   }
@@ -309,6 +346,7 @@ export function createLauncher(deps: LauncherDeps) {
       if (started) return
       started = true
       void loop()
+      enqueue({ kind: 'catch-up' })
       enqueue({ kind: 'pump-all' })
     },
 
