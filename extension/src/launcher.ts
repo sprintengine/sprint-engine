@@ -282,8 +282,12 @@ export function createLauncher(deps: LauncherDeps) {
       if (row.limitWait?.until != null && now < row.limitWait.until + RESET_MARGIN_MS) continue
       const cli = row.cli ?? settings.cli
       const model = row.model ?? settings.model
+      if (!cli) {
+        await engine.refuseLaunch(root, row.id, 'Neither the task nor the board names a CLI, so the board cannot check its plan limit. Choose a CLI for the task, or a default CLI for the board.')
+        continue
+      }
       const state = limitOf(cli, model)
-      if (cli && state.known && state.limited) {
+      if (state.known && state.limited) {
         const wait = waitFor(cli, model, state, now)
         if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(root, row.id, wait)
         continue

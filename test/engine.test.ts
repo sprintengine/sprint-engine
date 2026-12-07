@@ -327,7 +327,9 @@ test('a task whose start is not due cannot be taken by id, nor reserved by the l
   assert.equal(await engine.markLaunching(ROOT, 't1', 'c2'), null)
   await engine.setStart(ROOT, 't1', { kind: 'at', at: 1_000_000 + 60_000 })
   tick(60_000)
-  assert.ok(await engine.markLaunching(ROOT, 't1', 'c3'))
+  assert.equal(await engine.markLaunching(ROOT, 't1', 'c3'), null, 'no CLI is named')
+  await engine.setSettings(ROOT, { cli: 'claude-code' })
+  assert.ok(await engine.markLaunching(ROOT, 't1', 'c4'))
 })
 
 test('a task keeps at most 20 links, of which at most 10 pull requests', async () => {

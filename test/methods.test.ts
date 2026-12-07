@@ -29,7 +29,7 @@ test('a surface reads the board as lanes, features, settings and the number of r
   ])
   assert.equal(view.features[0]?.name, 'Search')
   assert.equal(view.features[0]?.counts.triage, 1)
-  assert.deepEqual(view.settings, { pickUpReady: false, maxAgents: 3 })
+  assert.deepEqual(view.settings, { pickUpReady: false, maxAgents: 3, cli: 'claude-code' })
   assert.equal(view.running, 0)
   assert.deepEqual(view.limitClis, ['claude-code', 'codex'])
   assert.deepEqual(fake.undeclared, [])

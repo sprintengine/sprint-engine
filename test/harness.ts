@@ -13,6 +13,8 @@ export const ROOT = '/Users/dev/projects/app'
 
 type SetupOptions = {
   limitClis?: string[]
+  /** The board's default CLI, which automatic starts need; null for none. */
+  boardCli?: string | null
   /** What an earlier run left in storage, for a test of the app opening again. */
   storage?: { global?: Record<string, unknown>; workspaces?: Record<string, Record<string, unknown>> }
   clock?: number
@@ -46,6 +48,8 @@ export async function setup(options: SetupOptions = {}) {
   // The board's surface was opened once, which registers the board.
   await worker.boards.rootFor('ws-app')
   await worker.engine.rememberHome(ROOT, 'ws-app', true)
+  const boardCli = options.boardCli === undefined ? 'claude-code' : options.boardCli
+  if (boardCli) await worker.engine.setSettings(ROOT, { cli: boardCli })
   return {
     fake,
     worker,

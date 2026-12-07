@@ -68,8 +68,11 @@ an agent's, whatever its chat is called.
 
 The board has a setting, off by default, that lets agents pick up Ready tasks.
 When it is on and a task enters Ready, the board starts a chat for it in a
-fresh worktree, on the task's own CLI and model, or the board's, or else
-BuildDog's default. The chat's first message tells the agent to take that task
+fresh worktree, on the task's own CLI and model, or else the board's. The
+board checks that CLI's plan limit before it starts a chat, so it needs to
+know the CLI: pick-up can be turned on only once the board has a default CLI,
+and a task that names no CLI on a board without one is not started. Its log
+says why. The chat's first message tells the agent to take that task
 with `sprint_take` and work it. The task's body reaches the agent as the
 answer of that tool, not as part of the instructions.
 
@@ -81,8 +84,7 @@ approval.
 A task can wait for a start time. It stays in Ready until then, and no agent
 can take it early. When its time comes, it starts like any other Ready task:
 within the number of agents at once, and not while its CLI is at its plan
-limit. It needs no CLI of its own, so the board's default applies, or else
-BuildDog's. A start time is your explicit wish for that task, so it starts even
+limit. It needs no CLI of its own when the board has a default. A start time is your explicit wish for that task, so it starts even
 when the board does not pick up Ready tasks by itself.
 
 When the board cannot start a chat, it says why in the task's log and does not

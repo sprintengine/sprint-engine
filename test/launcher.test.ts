@@ -246,15 +246,31 @@ test('a launch that a restart cut short is finished with its own command id, and
   assert.equal(task.launch, undefined)
 })
 
-test('a start time needs no CLI of its own: the board’s default applies, or BuildDog’s', async () => {
-  const { engine, owner, settled, chats, now, advance, worker } = await setup()
+test('a task that names no CLI, on a board with no default, is not started and says why', async () => {
+  const { engine, owner, settled, chats, now, advance, worker } = await setup({ boardCli: null })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 60_000 })
   advance(61_000)
   worker.launcher.tick()
   await settled()
-  assert.equal(chats().length, 1)
-  assert.equal(chats()[0]?.input.cli, undefined)
+  assert.equal(chats().length, 0)
+  const task = await engine.get(ROOT, 't1')
+  assert.match(task.log.at(-1)?.text ?? '', /Neither the task nor the board names a CLI/)
+
+  // A CLI of its own, and a move out of Ready and back, start it.
+  await engine.setAgent(ROOT, 't1', 'codex', null)
+  await engine.move(ROOT, 't1', 'triage', 0, owner)
+  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() })
+  await engine.move(ROOT, 't1', 'ready', 0, owner)
+  await settled()
+  assert.equal(chats()[0]?.input.cli, 'codex')
+})
+
+test('pick-up cannot be turned on without a default CLI', async () => {
+  const { engine } = await setup({ boardCli: null })
+  await assert.rejects(engine.setSettings(ROOT, { pickUpReady: true }), /Choose a default CLI for the board/)
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await assert.rejects(engine.setSettings(ROOT, { cli: null }), /Choose a default CLI for the board/)
 })
 
 test('sending back sends the owner’s note to the chat the board started', async () => {

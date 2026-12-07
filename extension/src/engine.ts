@@ -514,9 +514,23 @@ export function createEngine(deps: EngineDeps) {
         const settings = await store.readSettings()
         if (!startIsDue(task.start, now)) return null
         if (!settings.pickUpReady && task.start === undefined) return null
+        if (!task.cli && !settings.cli) return null
         const before = structuredClone(task)
         task.launch = { at: now, commandId }
         delete task.limitWait
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Says on a Ready task why the board will not start a chat for it, until the task moves. */
+    async refuseLaunch(root: string, id: string, message: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane !== 'ready' || task.holder || task.archived || task.launch) return null
+        const before = structuredClone(task)
+        task.launch = { at: deps.now(), commandId: '', failed: message }
+        note(task, { kind: 'engine' }, `The board did not start a chat for this task: ${message} Then move the task out of Ready and back.`)
         await save(store, index, commits, before, task)
         return task
       })
@@ -782,6 +796,12 @@ export function createEngine(deps: EngineDeps) {
         else if (patch.cli !== undefined) settings.cli = patch.cli
         if (patch.model === null) delete settings.model
         else if (patch.model !== undefined) settings.model = patch.model
+        // The board checks a CLI's plan limit before it starts a chat, so it
+        // needs to know the CLI. Without one, BuildDog would pick a runtime
+        // whose limit nobody checked.
+        if (settings.pickUpReady && !settings.cli) {
+          throw new OpError('invalid', 'Choose a default CLI for the board before it picks up Ready tasks, so that it can check that CLI’s plan limit.')
+        }
         await store.writeSettings(settings)
         return settings
       })
