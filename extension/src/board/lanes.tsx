@@ -1,0 +1,99 @@
+// The five lanes and their cards. A card moves by drag, or by Option and an
+// arrow key (Alt off macOS); either way the board's onMove hears it once, and
+// the panel applies it to its own state before the worker saves it. The owner
+// may move a task to any lane, Done included. Triage's foot adds a task.
+
+import {
+  AgentIcon,
+  Board,
+  BoardCard,
+  Icon,
+  Input,
+  Lane,
+  LaneFoot,
+  RelativeTime,
+  Text,
+  env,
+  read,
+  set,
+} from '@builddog/extension-sdk/components'
+
+import type { BoardView } from '../methods'
+import { LANES, type TaskRow } from '../model'
+import { addTask, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
+import { type CardContext, type FooterPart, footerOf, LANE_LOOK, type Lanes, supportingLine } from './view'
+
+function Part({ part }: { part: FooterPart }) {
+  switch (part.kind) {
+    case 'agent':
+      return <AgentIcon cli={part.cli} {...(part.model ? { model: part.model } : {})} />
+    case 'working':
+      return <Icon name="lifecycle-in-progress" tone="accent" label={part.label} />
+    case 'pull-request':
+      return <Icon name={part.merged ? 'pull-request-merged' : 'pull-request'} label={part.label} />
+    case 'text':
+      return <Text truncate>{part.text}</Text>
+    case 'mockup':
+      return <Icon name="mockup" label={part.label} />
+    case 'since':
+      return <RelativeTime at={part.at} format={part.format} muted />
+  }
+}
+
+function TaskCard({ row, context, selected }: { row: TaskRow; context: CardContext; selected: boolean }) {
+  // A task that the worker has not saved yet has no id of its own, so it
+  // cannot move or be opened until it has one.
+  const saved = !row.id.startsWith('adding-')
+  const line = supportingLine(row)
+  return (
+    <BoardCard
+      id={row.id}
+      title={row.title}
+      {...(line ? { description: line } : {})}
+      {...(saved ? { draggable: true, onPress: () => selectTask(row.id), selected } : {})}
+    >
+      {footerOf(row, context).map((part) => (
+        <Part key={part.kind} part={part} />
+      ))}
+    </BoardCard>
+  )
+}
+
+export function TaskBoard({ view, lanes, shown }: { view: BoardView; lanes: Lanes; shown: string | null }) {
+  const selected = read(selectedTask)
+  const context: CardContext = {
+    settings: view.settings,
+    working: new Set(view.working),
+    featureNames: new Map(view.features.map((feature) => [feature.id, feature.name])),
+    everyFeature: shown === null,
+    now: Date.now(),
+    locale: env.locale,
+  }
+  const titles = new Map(view.lanes.map((lane) => [lane.lane, lane.title]))
+  return (
+    <Board label={`Tasks of ${view.project}`} onMove={moveCard}>
+      {LANES.map((lane) => (
+        <Lane key={lane} id={lane} title={titles.get(lane) ?? lane} icon={LANE_LOOK[lane].icon} emptyText={LANE_LOOK[lane].emptyText}>
+          {lanes[lane]
+            .filter((row) => isShown(row, shown))
+            .map((row) => (
+              <TaskCard key={row.id} row={row} context={context} selected={selected === row.id} />
+            ))}
+          {lane === 'triage' ? (
+            <LaneFoot>
+              <Input
+                label="Add a task to Triage"
+                labelHidden
+                placeholder="Add a task"
+                maxLength={200}
+                value={read(taskDraft)}
+                onChange={(text) => set(taskDraft, text)}
+                onSubmit={addTask}
+              />
+            </LaneFoot>
+          ) : null}
+        </Lane>
+      ))}
+    </Board>
+  )
+}

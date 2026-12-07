@@ -237,9 +237,48 @@ The worker pushes `board.changed` with the board's short name after every
 change, and the surface reads the board again. The types of every method are
 in `extension/src/methods.ts` as `SprintMethods`.
 
-The extension ships a deliberately plain panel that lists the board, so that
-it can be loaded and watched. The real board will be drawn with BuildDog's own
-components.
+## The board panel
+
+The board is a panel drawn with BuildDog's own components, so it looks and
+moves like the app's own boards in light and dark. Its source is
+`extension/src/panel.tsx`, with its parts in `extension/src/board/`.
+
+- The header has the board's name, the project, and the switch that lets
+  agents pick up Ready tasks, with how many may work at once. When the worker
+  refuses to turn it on, because the board has no default CLI, its reason is
+  shown under the switch.
+- The features are listed beside the board. Everything comes first, then
+  each feature with how many of its tasks are done and a bar of done, in
+  review, in progress and the rest. Pressing a feature shows only its tasks,
+  and a task added while a feature is shown belongs to it. A field under the
+  list adds a feature.
+- The five lanes each have their stage's glyph, their count, and words that
+  say what an empty lane means. A card moves by drag, or by Option and an
+  arrow key (Alt off macOS), to any lane, Done included, because the owner
+  may move a task anywhere. A field at the foot of Triage adds a task.
+- A card shows the title and one supporting line: the question for you in
+  review, why the board could not start a chat for it, or else its latest
+  note. Its footer shows the agent's CLI as its mark with the model in the
+  tooltip, a working mark while one of the board's chats works on it, the
+  pull request's mark and number, a mark when it links a mock-up, when it
+  starts or until when it waits for a plan limit, and how long it has been in
+  its lane.
+
+The panel draws a move or an add from its own state at once, and sends it to
+the worker. Moves go one at a time, in order. It reads the board again on
+every `board.changed`, and keeps drawing what the worker has not confirmed
+yet on top of what it read, so a card never jumps back while it is saved. A
+move that the worker refuses puts the card back and says why in a toast.
+
+Pressing a card selects it. The task's detail, with its body, log, links,
+send back, agent and start time, will open beside the board for the selected
+card. It waits on the catalogue's drawer, menu, dialog, agent picker and time
+input.
+
+The board is a panel and not also a door. A door cannot be drawn with
+components, so it would need a second board drawn in HTML. A door also opens
+outside any workspace, and the board belongs to the project of the workspace
+that it is open in.
 
 ## Waiting on the SDK
 
@@ -250,8 +289,8 @@ components.
 - **Plan limits.** The same file has `LimitSource`, with a stand-in that knows
   no limits, so nothing waits until the real service is wired in the same
   place.
-- **The board surface.** It will be drawn with the SDK's board, lane, card,
-  agent icon, progress bar and agent and model picker components.
+- **The task's detail.** It will be drawn with the SDK's drawer, menu,
+  dialog, agent and model picker, and time input, beside the board.
 
 ## Working on it
 

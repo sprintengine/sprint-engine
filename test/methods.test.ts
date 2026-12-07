@@ -1,15 +1,10 @@
-// The worker's methods, called the way a surface calls them, and the plain
-// panel that reads the board through them.
+// The worker's methods, called the way a surface calls them.
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createFakeFrameHost } from '@builddog/extension-sdk/testing'
-
 import type { BoardView } from '../extension/src/methods'
-import { asideOf, loadBoard } from '../extension/src/panel'
 import { ROOT, setup } from './harness'
-import { manifest } from './manifest'
 
 const ws = { workspaceId: 'ws-app' }
 
@@ -161,18 +156,6 @@ test('every change is pushed to surfaces as board.changed', async () => {
   const topics = fake.emitted.slice(before).map((event) => event.topic)
   assert.ok(topics.length >= 2)
   assert.ok(topics.every((topic) => topic === 'board.changed'))
-})
-
-test('the plain panel reads the board through the worker', async () => {
-  const { fake } = await setup()
-  await fake.methods.operate('task.add', { ...ws, title: 'A' })
-  const frame = createFakeFrameHost({ manifest, main: fake })
-  const answer = await loadBoard(frame.studio({ point: 'panels', id: 'board', workspaceId: 'ws-app' }))
-  assert.ok(answer?.ok)
-  assert.equal(answer.result.lanes[0]?.tasks[0]?.title, 'A')
-  assert.equal(await loadBoard(frame.studio({ point: 'panels', id: 'board' })), null)
-  assert.deepEqual(frame.undeclared, [])
-  assert.equal(asideOf({ id: 't1', title: 'A', lane: 'in_review', order: 1, archived: false, pullRequests: [], updatedAt: 0, review: 'Which?', holder: { workspaceId: 'w', agentId: 'a', cliId: 'codex', ownChat: true } }), 'codex · Which?')
 })
 
 test('a row carries what a card shows: the latest written note, a mock-up and when it entered its lane', async () => {

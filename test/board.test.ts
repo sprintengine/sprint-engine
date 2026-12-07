@@ -1,0 +1,343 @@
+// The board panel, booted as BuildDog boots it and used as the person would,
+// against the real worker on the SDK's fake host.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
+
+import { moveCard } from '../extension/src/board/state'
+import { type CardContext, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
+import type { Lane, TaskRow } from '../extension/src/model'
+import * as panel from '../extension/src/panel'
+import { sampleBoard } from '../extension/src/panel.check'
+import { ROOT, setup } from './harness'
+import { manifest } from './manifest'
+
+const ws = { workspaceId: 'ws-app' }
+
+async function open(options: Parameters<typeof setup>[0] = {}) {
+  const board = await setup(options)
+  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app' })
+  await view.settled()
+  return { ...board, view }
+}
+
+function nodes(tree: PanelTreeNode | null, type: string): PanelTreeNode[] {
+  if (!tree) return []
+  const found = tree.type === type ? [tree] : []
+  for (const child of tree.children) if (typeof child !== 'string') found.push(...nodes(child, type))
+  return found
+}
+
+/** The titles of the cards that a lane draws, in order. */
+function cardsIn(view: MountedPanel, lane: Lane): string[] {
+  const node = nodes(view.tree(), 'Lane').find((each) => each.props.id === lane)
+  assert.ok(node, `the board draws the ${lane} lane`)
+  return nodes(node, 'BoardCard').map((card) => String(card.props.title))
+}
+
+const moveCalls = (view: MountedPanel) =>
+  view.studio.calls
+    .filter((call) => call.method === 'worker.operate' && (call.params as { method: string }).method === 'task.move')
+    .map((call) => {
+      const { id, lane, index } = (call.params as { params: { id: string; lane: Lane; index?: number } }).params
+      return { id, lane, index }
+    })
+
+test('the board draws five lanes with their glyphs, counts and empty words', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
+  await view.post('board.changed', { board: 'any' })
+  await view.settled()
+  const lanes = nodes(view.tree(), 'Lane')
+  assert.deepEqual(
+    lanes.map((lane) => [lane.props.id, lane.props.title, lane.props.icon]),
+    [
+      ['triage', 'Triage', 'lifecycle-idea'],
+      ['ready', 'Ready', 'lifecycle-ready'],
+      ['in_progress', 'In progress', 'lifecycle-in-progress'],
+      ['in_review', 'In review', 'lifecycle-needs-input'],
+      ['done', 'Done', 'lifecycle-done'],
+    ],
+  )
+  assert.deepEqual(cardsIn(view, 'triage'), ['A'])
+  assert.deepEqual(cardsIn(view, 'ready'), ['B'])
+  assert.equal(lanes[3]?.props.emptyText, 'Nothing is waiting on you.')
+  // The owner may move a task anywhere, so no lane refuses a drop.
+  assert.ok(lanes.every((lane) => lane.props.acceptsDrop === undefined))
+  assert.ok(view.find({ type: 'Heading', text: 'Sprint Engine' }))
+  assert.ok(view.find({ type: 'Text', text: 'app' }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('a drag to another lane and a keyboard move within a lane call task.move with the lane and the place', async () => {
+  const { engine, owner, view } = await open()
+  for (const title of ['A', 'B', 'C']) await engine.add(ROOT, { title }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+
+  await view.move({ label: 'B' }, { toLaneId: 'ready', index: 0 })
+  assert.deepEqual(cardsIn(view, 'ready'), ['B'], 'the card is drawn where it was dropped at once')
+  await view.settled()
+  // Option and the up arrow: C moves one step up its lane, above A.
+  await view.move({ label: 'C' }, { index: 0 })
+  await view.settled()
+
+  assert.deepEqual(moveCalls(view), [
+    { id: 't2', lane: 'ready', index: 0 },
+    { id: 't3', lane: 'triage', index: 0 },
+  ])
+  assert.deepEqual(cardsIn(view, 'triage'), ['C', 'A'])
+  assert.deepEqual(
+    (await engine.list(ROOT)).map((row) => [row.title, row.lane]),
+    [
+      ['C', 'triage'],
+      ['A', 'triage'],
+      ['B', 'ready'],
+    ],
+  )
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('two moves of one card before the panel draws again leave it in one lane', async () => {
+  const { engine, owner, view } = await open()
+  for (const title of ['A', 'B']) await engine.add(ROOT, { title }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+
+  // Both moves name Triage as where the person saw the card; the second is wrong by then.
+  moveCard({ cardId: 't1', fromLaneId: 'triage', toLaneId: 'ready', index: 0 })
+  moveCard({ cardId: 't1', fromLaneId: 'triage', toLaneId: 'in_progress', index: 0 })
+  await view.settled()
+
+  assert.deepEqual(cardsIn(view, 'triage'), ['B'])
+  assert.deepEqual(cardsIn(view, 'ready'), [])
+  assert.deepEqual(cardsIn(view, 'in_progress'), ['A'])
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('a refused move puts the card back and says why', async () => {
+  const board = await setup()
+  const refusal = 'The board could not save task.t1: the disk is full.'
+  const view = await mountPanel(panel, {
+    manifest,
+    main: board.fake,
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    results: {
+      'worker.operate': (params: unknown) => {
+        const { method, params: inner } = params as { method: string; params: unknown }
+        return method === 'task.move' ? { ok: false, code: 'storage', message: refusal } : board.fake.methods.operate(method, inner)
+      },
+    },
+  })
+  await board.fake.methods.operate('task.add', { ...ws, title: 'A' })
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.move({ label: 'A' }, { toLaneId: 'ready', index: 0 })
+  await view.settled()
+  assert.deepEqual(cardsIn(view, 'ready'), [])
+  assert.deepEqual(cardsIn(view, 'triage'), ['A'])
+  assert.deepEqual(view.studio.toasts.map((toast) => [toast.tone, toast.message]), [['error', refusal]])
+  await view.unmount()
+})
+
+test('a task typed in Triage’s foot is drawn at once and saved by the worker', async () => {
+  const { engine, view } = await open()
+  await view.type({ label: 'Add a task to Triage' }, 'Write the tests', { submit: true })
+  assert.deepEqual(cardsIn(view, 'triage'), ['Write the tests'])
+  assert.equal(view.valueOf({ label: 'Add a task to Triage' }), '')
+  await view.settled()
+  assert.deepEqual(cardsIn(view, 'triage'), ['Write the tests'])
+  const [row] = await engine.list(ROOT)
+  assert.equal(row?.title, 'Write the tests')
+  const card = nodes(view.tree(), 'BoardCard')[0]
+  assert.equal(card?.props.id, row?.id, 'the card takes the id that the worker gave the task')
+  assert.equal(card?.props.draggable, true)
+  await view.unmount()
+})
+
+test('choosing a feature shows only its tasks, and adds and moves keep to it', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'Search one', feature: 'Search' }, owner)
+  await engine.add(ROOT, { title: 'Billing one', feature: 'Billing' }, owner)
+  await engine.add(ROOT, { title: 'Search two', feature: 'Search' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+
+  const search = view.find({ type: 'ListItem', label: 'Search' })
+  assert.equal(search?.props.description, '0 of 2')
+  assert.equal(view.find({ type: 'ListItem', label: 'Everything' })?.props.current, true)
+  await view.press({ type: 'ListItem', label: 'Search' })
+  assert.deepEqual(cardsIn(view, 'triage'), ['Search one', 'Search two'])
+  assert.equal(view.find({ type: 'ListItem', label: 'Search' })?.props.current, true)
+
+  // Below "Search two" on screen is below it among all of Triage's tasks too,
+  // past "Billing one", which the board does not show.
+  await view.move({ label: 'Search one' }, { index: 1 })
+  await view.settled()
+  assert.deepEqual(moveCalls(view), [{ id: 't1', lane: 'triage', index: 2 }])
+  assert.deepEqual(
+    (await engine.list(ROOT)).map((row) => row.title),
+    ['Billing one', 'Search two', 'Search one'],
+  )
+  // And above "Search two" is just above it, not at the top of the lane.
+  await view.move({ label: 'Search one' }, { index: 0 })
+  await view.settled()
+  assert.deepEqual(moveCalls(view)[1], { id: 't1', lane: 'triage', index: 1 })
+  assert.deepEqual(
+    (await engine.list(ROOT)).map((row) => row.title),
+    ['Billing one', 'Search one', 'Search two'],
+  )
+
+  await view.type({ label: 'Add a task to Triage' }, 'Search three', { submit: true })
+  await view.settled()
+  const added = (await engine.list(ROOT)).find((row) => row.title === 'Search three')
+  const features = await engine.features(ROOT)
+  assert.equal(added?.featureId, features.find((feature) => feature.name === 'Search')?.id)
+
+  await view.press({ type: 'ListItem', label: 'Everything' })
+  assert.equal(cardsIn(view, 'triage').length, 4)
+  await view.unmount()
+})
+
+test('a feature typed under the list is added and shown', async () => {
+  const { engine, view } = await open()
+  await view.type({ label: 'Add a feature' }, 'Onboarding', { submit: true })
+  await view.settled()
+  assert.equal((await engine.features(ROOT))[0]?.name, 'Onboarding')
+  assert.equal(view.find({ type: 'ListItem', label: 'Onboarding' })?.props.current, true)
+  assert.equal(view.valueOf({ label: 'Add a feature' }), '')
+  await view.unmount()
+})
+
+test('the switch turns pick-up on, and shows the worker’s refusal plainly when the board has no CLI', async () => {
+  const label = 'Agents pick up ready tasks, 3 at a time'
+  const refused = await open({ boardCli: null })
+  await refused.view.toggle({ label })
+  await refused.view.settled()
+  assert.equal(refused.view.valueOf({ label }), false)
+  assert.ok(refused.view.find({ type: 'Text', text: /Choose a default CLI for the board before it picks up Ready tasks/ }))
+  assert.equal((await refused.engine.settings(ROOT)).pickUpReady, false)
+  await refused.view.unmount()
+
+  const { engine, view } = await open()
+  await view.toggle({ label })
+  await view.settled()
+  assert.equal(view.valueOf({ label }), true)
+  assert.equal((await engine.settings(ROOT)).pickUpReady, true)
+  assert.equal(view.find({ type: 'Text', text: /Choose a default CLI/ }), null)
+  await view.unmount()
+})
+
+test('pressing a card selects it, for the detail to open beside the board', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'A' })
+  assert.equal(view.find({ type: 'BoardCard', label: 'A' })?.props.selected, true)
+  await view.unmount()
+})
+
+// --- What a card shows --------------------------------------------------------
+
+const NOW = new Date(2026, 11, 7, 10, 0).getTime()
+const board = sampleBoard(NOW)
+const rowOf = (id: string): TaskRow => {
+  const row = board.lanes.flatMap((lane) => lane.tasks).find((task) => task.id === id)
+  assert.ok(row)
+  return row
+}
+const context: CardContext = {
+  settings: board.settings,
+  working: new Set(board.working),
+  featureNames: new Map(board.features.map((feature) => [feature.id, feature.name])),
+  everyFeature: true,
+  now: NOW,
+  locale: 'en-GB',
+}
+const footer = (id: string, more: Partial<CardContext> = {}) => footerOf(rowOf(id), { ...context, ...more })
+const since = (at: number, format: 'duration' | 'short' = 'duration') => ({ kind: 'since', at, format })
+
+test('a Triage card names its feature while every feature shows, and marks a mock-up', () => {
+  assert.equal(supportingLine(rowOf('t1')), 'There are 352 items, each with its notes and pull request numbers.')
+  assert.deepEqual(footer('t1'), [{ kind: 'text', text: 'Sprint Engine extension' }, since(NOW - 30 * 60_000)])
+  assert.deepEqual(footer('t1', { everyFeature: false }), [since(NOW - 30 * 60_000)])
+  assert.deepEqual(footer('t2').slice(1), [{ kind: 'mockup', label: 'It links to a mock-up' }, since(NOW - 3 * 24 * 3_600_000)])
+})
+
+test('a Ready card shows its agent and when it starts or why it waits', () => {
+  assert.deepEqual(footer('t4').slice(0, 2), [
+    { kind: 'agent', cli: 'claude-code', model: 'claude-opus-5-5' },
+    { kind: 'text', text: 'Starts with the next free agent' },
+  ])
+  // A task with no CLI of its own runs on the board's.
+  assert.deepEqual(footer('t5').slice(0, 2), [
+    { kind: 'agent', cli: 'claude-code' },
+    { kind: 'text', text: 'Starts tomorrow at 9:00' },
+  ])
+  assert.deepEqual(footer('t6')[1], { kind: 'text', text: 'Waits for the limit to reset today at 12:00' })
+  // A chat that could not start says why on the card's supporting line.
+  assert.match(supportingLine(rowOf('t7')) ?? '', /^The chat for this task could not be started/)
+  assert.equal(footer('t7').find((part) => part.kind === 'text'), undefined)
+  // With pick-up off, a Ready task waits for an agent to take it, and says nothing.
+  assert.deepEqual(footer('t4', { settings: { ...board.settings, pickUpReady: false } }).map((part) => part.kind), ['agent', 'mockup', 'since'])
+})
+
+test('an In progress card shows its agent, a working mark, its pull request and its time in the lane', () => {
+  assert.deepEqual(footer('t8'), [
+    { kind: 'agent', cli: 'claude-code', model: 'claude-opus-5-5' },
+    { kind: 'working', label: 'An agent is working on it now' },
+    since(NOW - 24 * 60_000),
+  ])
+  assert.equal(supportingLine(rowOf('t8')), 'Wrote sprint_take and sprint_note. Now testing two agents taking the same task.')
+  assert.deepEqual(footer('t9'), [
+    { kind: 'agent', cli: 'codex', model: 'gpt-6.1-sol' },
+    { kind: 'pull-request', merged: false, label: 'Pull request #843' },
+    { kind: 'text', text: '#843' },
+    since(NOW - 2 * 3_600_000),
+  ])
+})
+
+test('an In review card leads with its question, and a Done card with its merged pull request', () => {
+  assert.equal(supportingLine(rowOf('t10')), 'Is “Nothing is waiting on you” the right wording for an empty In review lane?')
+  assert.deepEqual(footer('t10').map((part) => part.kind), ['agent', 'pull-request', 'text', 'mockup', 'since'])
+  assert.deepEqual(footer('t11'), [
+    { kind: 'pull-request', merged: true, label: 'Pull request #785, merged' },
+    { kind: 'text', text: '#785' },
+    since(NOW - 4 * 24 * 3_600_000, 'short'),
+  ])
+})
+
+test('a moment reads as today, tomorrow or a date', () => {
+  assert.equal(momentWords(new Date(2026, 11, 7, 22, 0).getTime(), NOW, 'en-GB'), 'today at 22:00')
+  assert.equal(momentWords(new Date(2026, 11, 8, 9, 5).getTime(), NOW, 'en-GB'), 'tomorrow at 9:05')
+  assert.equal(momentWords(new Date(2026, 11, 12, 9, 0).getTime(), NOW, 'en-GB'), 'on 12 Dec at 9:00')
+})
+
+test('the sample board draws every kind of card as BuildDog would, with no warnings', async () => {
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    results: { 'worker.read': () => ({ ok: true, result: sampleBoard() }) },
+  })
+  await view.settled()
+  assert.equal(nodes(view.tree(), 'BoardCard').length, 11)
+  const card = nodes(view.tree(), 'BoardCard').find((each) => each.props.id === 't9')
+  assert.deepEqual(
+    card?.children.map((child) => (typeof child === 'string' ? child : child.type)),
+    ['AgentIcon', 'Icon', 'Text', 'RelativeTime'],
+  )
+  assert.equal(nodes(card ?? null, 'AgentIcon')[0]?.props.model, 'gpt-6.1-sol')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})

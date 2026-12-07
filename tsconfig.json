@@ -12,7 +12,9 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@builddog/extension-sdk/components"
   },
   "include": ["extension/src", "test"]
 }

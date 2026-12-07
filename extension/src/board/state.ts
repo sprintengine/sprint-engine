@@ -1,0 +1,207 @@
+// The board panel's state, and what the person's actions do to it.
+//
+// The panel draws from its own state at once and lets the worker catch up.
+// `snapshot` is the board as the worker last answered it. A move or an add
+// that the worker has not confirmed yet stays in `pendingMoves` or
+// `pendingAdds` and is drawn on top of the snapshot, so a card stays where
+// the person put it while the worker saves it, and while a read that started
+// before the save comes back. When the worker pushes `board.changed`, the
+// panel reads the board again and drops what the new read already shows.
+
+import { atom, derived, host, read, set, update, worker } from '@builddog/extension-sdk/components'
+import type { BoardMove } from '@builddog/extension-sdk/components'
+
+import type { BoardView, SprintMethods } from '../methods'
+import { LANES, type Lane, type TaskRow } from '../model'
+import { drawnLanes, type Lanes, type PendingAdd, type PendingMove, placeAmongAll } from './view'
+
+type Answer<R> = { ok: true; result: R } | { ok: false; code: string; message: string }
+type Params<M extends keyof SprintMethods> = Omit<SprintMethods[M]['params'], 'workspaceId'>
+
+/** The workspace the panel is open in, set by `setup`. */
+let workspaceId: string | null = null
+export const openIn = (id: string | null): void => {
+  workspaceId = id
+}
+export const workspace = (): string | null => workspaceId
+
+export const snapshot = atom<BoardView | null>(null)
+export const loadError = atom<string | null>(null)
+export const pendingMoves = atom<PendingMove[]>([])
+export const pendingAdds = atom<PendingAdd[]>([])
+/** The switch's value while the worker saves it. */
+export const pickUpSaving = atom<boolean | null>(null)
+/** The worker's answer when it refused to change the switch. */
+export const pickUpRefusal = atom<string | null>(null)
+/** The feature that the board shows, or null for every feature. Keyed, so a development reload keeps it. */
+export const featureFilter = atom<string | null>('board.feature', null)
+/** The card that was pressed last. The task's detail will open for it. */
+export const selectedTask = atom<string | null>('board.selected', null)
+export const taskDraft = atom('board.taskDraft', '')
+export const featureDraft = atom('board.featureDraft', '')
+
+/** The lanes as drawn: the worker's board with the panel's unconfirmed moves and adds on top. */
+export const lanes = derived<Lanes | null>(() => {
+  const view = read(snapshot)
+  return view ? drawnLanes(view, read(pendingMoves), read(pendingAdds)) : null
+})
+
+/** The feature that the board shows, once it is known to exist; null while it shows every feature. */
+export function shownFeature(): string | null {
+  const id = read(featureFilter)
+  const view = read(snapshot)
+  if (!id || !view) return null
+  return view.features.some((feature) => feature.id === id && !feature.archived) ? id : null
+}
+
+export const isShown = (row: TaskRow, feature: string | null): boolean => feature === null || row.featureId === feature
+
+/** The worker's methods that read; the rest operate. */
+const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>(['board.get', 'task.get', 'feature.list', 'settings.get'])
+
+async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
+  if (!workspaceId) return { ok: false, code: 'invalid', message: 'Open this panel in a project to see its board.' }
+  const ask = READS.has(method) ? worker.read : worker.operate
+  try {
+    return (await ask(method, { ...params, workspaceId })) as Answer<SprintMethods[M]['result']>
+  } catch (error) {
+    const failure = error as { code?: string; message?: string }
+    return { ok: false, code: failure.code ?? 'unavailable', message: failure.message ?? String(error) }
+  }
+}
+
+/** Says a refusal in a toast, which is where BuildDog puts what went wrong with an action. */
+function report(message: string): void {
+  host.call('toast', { tone: 'error', message }).catch(() => set(loadError, message))
+}
+
+// --- Reading the board -------------------------------------------------------
+
+/** How many reads have started, and the newest one drawn: an older read that comes back late is dropped. */
+let started = 0
+let drawn = 0
+
+export async function refresh(): Promise<void> {
+  if (!workspaceId) return
+  const number = ++started
+  const answer = await call('board.get', {})
+  if (number <= drawn) return
+  drawn = number
+  if (!answer.ok) {
+    set(loadError, answer.message)
+    return
+  }
+  set(loadError, null)
+  set(snapshot, answer.result)
+  // A read that started after the worker answered a move shows that move.
+  const unseen = <T extends { settledAt?: number }>(list: T[]) => list.filter((each) => each.settledAt === undefined || number <= each.settledAt)
+  update(pendingMoves, unseen)
+  update(pendingAdds, unseen)
+}
+
+/** The worker's push: the board changed. A push for another project's board is not for this panel. */
+export function heard(payload: unknown): void {
+  const board = (payload as { board?: unknown } | undefined)?.board
+  const mine = read(snapshot)?.board
+  if (mine === undefined || board === undefined || board === mine) void refresh()
+}
+
+// --- Moving a card -----------------------------------------------------------
+
+let moveSeq = 0
+/** Moves reach the worker one at a time and in order, so that each lands where the person saw it land. */
+let moving: Promise<void> = Promise.resolve()
+
+/**
+ * The board's `onMove`. Two moves can arrive before the panel draws again, so
+ * the move is applied to the pending moves as they are now, inside `update`,
+ * and the card is found by its id rather than by `fromLaneId`.
+ */
+export function moveCard(move: BoardMove): void {
+  const view = read(snapshot)
+  if (!view || !(LANES as readonly string[]).includes(move.toLaneId)) return
+  const lane = move.toLaneId as Lane
+  const feature = shownFeature()
+  let sent: PendingMove | null = null
+  update(pendingMoves, (old) => {
+    const now = drawnLanes(view, old, read(pendingAdds))
+    const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => isShown(row, feature))
+    if (index === null) return old
+    sent = { seq: ++moveSeq, id: move.cardId, lane, index }
+    return [...old, sent]
+  })
+  if (sent) send(sent)
+}
+
+function send(move: PendingMove): void {
+  moving = moving.then(async () => {
+    const answer = await call('task.move', { id: move.id, lane: move.lane, index: move.index })
+    if (answer.ok) {
+      update(pendingMoves, (list) => list.map((each) => (each.seq === move.seq ? { ...each, settledAt: started } : each)))
+    } else {
+      update(pendingMoves, (list) => list.filter((each) => each.seq !== move.seq))
+      report(answer.message)
+    }
+    void refresh()
+  })
+}
+
+// --- Adding --------------------------------------------------------------------
+
+let addSeq = 0
+
+/** The quick-add field in Triage: the task is drawn at once, with the feature that the board shows. */
+export function addTask(title: string): void {
+  const text = title.trim()
+  if (!text) return
+  const feature = shownFeature()
+  const add: PendingAdd = { id: `adding-${++addSeq}`, title: text, ...(feature ? { featureId: feature } : {}) }
+  update(pendingAdds, (old) => [...old, add])
+  set(taskDraft, '')
+  void call('task.add', { title: text, ...(feature ? { feature } : {}) }).then((answer) => {
+    if (answer.ok) {
+      update(pendingAdds, (list) => list.map((each) => (each.id === add.id ? { ...each, settledAt: started } : each)))
+    } else {
+      update(pendingAdds, (list) => list.filter((each) => each.id !== add.id))
+      if (!read(taskDraft)) set(taskDraft, text)
+      report(answer.message)
+    }
+    void refresh()
+  })
+}
+
+/** Adds a feature by its name and shows it, so that the next quick add belongs to it. */
+export async function addFeature(name: string): Promise<void> {
+  const text = name.trim()
+  if (!text) return
+  set(featureDraft, '')
+  const answer = await call('feature.add', { name: text })
+  if (!answer.ok) {
+    if (!read(featureDraft)) set(featureDraft, text)
+    report(answer.message)
+    return
+  }
+  await refresh()
+  set(featureFilter, answer.result.id)
+}
+
+// --- The switch ------------------------------------------------------------------
+
+/** Turns pick-up on or off. The worker refuses to turn it on without a default CLI, and says why. */
+export async function setPickUp(on: boolean): Promise<void> {
+  set(pickUpSaving, on)
+  set(pickUpRefusal, null)
+  const answer = await call('settings.set', { pickUpReady: on })
+  if (answer.ok) update(snapshot, (view) => (view ? { ...view, settings: answer.result } : view))
+  else set(pickUpRefusal, answer.message)
+  set(pickUpSaving, null)
+  void refresh()
+}
+
+export function selectTask(id: string): void {
+  set(selectedTask, id)
+}
+
+export function showFeature(id: string | null): void {
+  set(featureFilter, id)
+}

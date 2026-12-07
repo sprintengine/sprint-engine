@@ -245,7 +245,8 @@
         "id": "board",
         "title": "Sprint board",
         "icon": "check",
-        "entry": "src/panel.ts"
+        "entry": "src/panel.tsx",
+        "ui": "components"
       }
     ]
   }
