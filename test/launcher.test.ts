@@ -7,6 +7,7 @@ import { test } from 'node:test'
 
 import { getConversationService } from '@builddog/extension-sdk'
 
+import { fakeLimits } from './doubles'
 import { asChat, ROOT, reopen, setup, textOf } from './harness'
 
 test('with pick-up off, a Ready task waits for an agent to take it', async () => {
@@ -279,6 +280,32 @@ test('a launch that a restart cut short is finished with its own command id, and
   assert.equal(task.lane, 'in_progress')
   assert.equal(task.holder?.agentId, next.chats()[0]?.summary.agentId)
   assert.equal(task.launch, undefined)
+})
+
+test('a stored reservation that is no longer eligible is dropped instead of replayed', async () => {
+  const first = await setup()
+  await first.engine.add(ROOT, { title: 'A', lane: 'ready' }, first.owner)
+  await first.engine.add(ROOT, { title: 'B', lane: 'ready' }, first.owner)
+  for (const id of ['t1', 't2']) await first.engine.setStart(ROOT, id, { kind: 'at', at: first.now() + 1000 })
+  first.advance(1000)
+  assert.ok(await first.engine.markLaunching(ROOT, 't1', 'cmd-1'))
+  assert.ok(await first.engine.markLaunching(ROOT, 't2', 'cmd-2'))
+  // The app quit there. Before it opened again, the owner postponed t1, and
+  // t2's CLI met its limit.
+  first.worker.launcher.stop()
+  await first.engine.setStart(ROOT, 't1', { kind: 'at', at: first.now() + 10 * 3_600_000 })
+  await first.engine.setAgent(ROOT, 't2', 'codex', null)
+  const limits = fakeLimits()
+  limits.set('codex', { limited: true, resetsAt: first.now() + 3_600_000 })
+  const next = await reopen(first, 60_000, { limits })
+  await next.settled()
+  assert.equal(next.chats().length, 0)
+  const postponed = await next.engine.get(ROOT, 't1')
+  assert.equal(postponed.launch, undefined)
+  assert.equal(postponed.start?.kind, 'at')
+  const limited = await next.engine.get(ROOT, 't2')
+  assert.equal(limited.launch, undefined)
+  assert.equal(limited.limitWait?.cli, 'codex')
 })
 
 test('a task that names no CLI, on a board with no default, is not started and says why', async () => {

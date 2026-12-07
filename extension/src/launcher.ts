@@ -281,12 +281,14 @@ export function createLauncher(deps: LauncherDeps) {
   const pump = async (root: string): Promise<void> => {
     if (!chats) return
     const now = deps.now()
-    const [settings, index] = await Promise.all([engine.settings(root), engine.readIndex(root)])
+    const settings = await engine.settings(root)
+    let index = await engine.readIndex(root)
     const status = await statuses()
     await settleStopping(root, index, status)
-    for (const row of index.rows) {
-      if (row.lane === 'ready' && !row.holder && !row.archived && launchIsActive(row)) await resume(root, row, settings, index.homeWorkspaceId)
-    }
+    const cutShort = index.rows.filter((row) => row.lane === 'ready' && !row.holder && !row.archived && launchIsActive(row))
+    for (const row of cutShort) await resume(root, row, settings, index.homeWorkspaceId)
+    // A replay may have started a chat or dropped its reservation: decide on what is stored now.
+    if (cutShort.length > 0) index = await engine.readIndex(root)
     await refreshWorkingHolds(root, index, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
@@ -345,9 +347,15 @@ export function createLauncher(deps: LauncherDeps) {
     if (!chats || !row.launch || pending.has(`${root}\n${row.id}`)) return
     const workspaceId = await boards.workspaceFor(root, home)
     if (!workspaceId) return
-    const task = await engine.get(root, row.id)
-    if (!task.launch || task.launch.failed || task.launch.commandId !== row.launch.commandId) return
-    await track(root, task.id, startChat(root, task, settings, workspaceId, task.launch.commandId))
+    const commandId = row.launch.commandId
+    const task = await engine.confirmLaunch(root, row.id, commandId, (current, now) => {
+      if (!deps.supports('conversation-worktrees')) return false
+      const cli = current.cli ?? now.cli
+      const state = limitOf(cli, current.model ?? now.model)
+      return !(state.known && state.limited)
+    })
+    if (!task) return
+    await track(root, task.id, startChat(root, task, settings, workspaceId, commandId))
   }
 
   const track = async (root: string, id: string, work: Promise<void>): Promise<void> => {

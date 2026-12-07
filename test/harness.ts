@@ -6,7 +6,7 @@ import type { McpConnectionMetadata, McpToolResult } from '@builddog/extension-s
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
 import { createWorker } from '../extension/src/main'
-import { type FakePullRequests, fakeLimits, fakePullRequests } from './doubles'
+import { type FakeLimits, type FakePullRequests, fakeLimits, fakePullRequests } from './doubles'
 import { manifest } from './manifest'
 
 export const ROOT = '/Users/dev/projects/app'
@@ -19,6 +19,7 @@ type SetupOptions = {
   storage?: { global?: Record<string, unknown>; workspaces?: Record<string, Record<string, unknown>> }
   clock?: number
   pullRequests?: FakePullRequests
+  limits?: FakeLimits
   capabilities?: readonly string[]
   /** Runs before the worker starts, as the app would have done before it closed. */
   before?: (fake: ReturnType<typeof createFakeMainHost>) => Promise<void>
@@ -37,7 +38,7 @@ export async function setup(options: SetupOptions = {}) {
   fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
   await options.before?.(fake)
   const pullRequests = options.pullRequests ?? fakePullRequests()
-  const limits = fakeLimits(options.limitClis)
+  const limits = options.limits ?? fakeLimits(options.limitClis)
   const worker = createWorker(fake.host, {
     now: () => clock,
     ticking: false,

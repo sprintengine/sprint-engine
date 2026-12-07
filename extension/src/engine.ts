@@ -562,6 +562,35 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
+    /**
+     * Decides again, under the lock, whether a stored reservation may still
+     * start its chat, before the launcher replays it with its command id. The
+     * replay may be the first real create, so the task must be eligible now:
+     * its start is due, pick-up is on or it has a start rule, it names a CLI or
+     * the board does, no chat of it is still stopping, and `allowed` (the
+     * launcher's own checks, such as the plan limit) agrees. When it is not,
+     * the reservation is dropped and nothing is created.
+     */
+    async confirmLaunch(root: string, id: string, commandId: string, allowed: (task: Task, settings: BoardSettings) => boolean) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (!task.launch || task.launch.failed || task.launch.commandId !== commandId) return null
+        if (task.lane !== 'ready' || task.holder || task.archived) return null
+        const settings = await store.readSettings()
+        const eligible =
+          !task.stopping?.length &&
+          startIsDue(task.start, deps.now()) &&
+          (settings.pickUpReady || task.start !== undefined) &&
+          Boolean(task.cli || settings.cli) &&
+          allowed(task, settings)
+        if (eligible) return task
+        const before = structuredClone(task)
+        delete task.launch
+        await save(store, index, commits, before, task)
+        return null
+      })
+    },
+
     /** Says on a Ready task why the board will not start a chat for it, until the task moves. */
     async refuseLaunch(root: string, id: string, message: string) {
       return change(root, async (store, index, commits) => {
