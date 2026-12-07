@@ -308,12 +308,21 @@ takes the `workspaceId` the surface is open in:
   is archived first, which stops the chat that the board started for it),
   `task.note`, `task.link`, `task.send-back`, `task.set-start` (now, a time
   that is not in the past, the limit's reset, or none) and `task.set-agent`
-  (a CLI and model).
+  (a CLI and model, or none to follow the board's).
 - `feature.list` (read), `feature.add` and `feature.edit`.
 - `settings.get` (read) and `settings.set`.
 
+Three of these guard against a surface that has not caught up. `task.edit`
+takes `titleWas` and `bodyWas`, the text that the owner started editing
+from, and refuses to change a field that has changed since. `task.move`
+takes `from`, the lane that the owner saw the task in, for a move that only
+makes sense from there, and refuses it once the task has left that lane.
+`task.send-back` is refused unless the task is still in review and not
+archived. Each refusal is a conflict that says where the task stands now.
+
 The worker pushes `board.changed` with the board's short name after every
-change, and the surface reads the board again. The types of every method are
+change, and when a linked pull request closes without a merge or opens
+again, and the surface reads the board again. The types of every method are
 in `extension/src/methods.ts` as `SprintMethods`.
 
 ## The board panel
