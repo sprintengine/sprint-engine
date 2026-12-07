@@ -331,9 +331,21 @@ export type Sources = { pullRequests: PullRequestSource; limits: LimitSource }
 
 /**
  * The sources the worker uses on this host: the app's services where the
- * host has them, and the stand-ins on an older BuildDog.
+ * host has them, and the stand-ins on an older BuildDog. A source in
+ * `supplied` is used as it is, and the app's service for it is not reached
+ * at all, so that nothing subscribes to a service that nobody reads.
  */
-export function createSources(studio: MainHost, options: { now: () => number; log: (message: string) => void }): Sources {
+export function createSources(
+  studio: MainHost,
+  options: { now: () => number; log: (message: string) => void; supplied?: Partial<Sources> },
+): Sources {
+  return {
+    pullRequests: options.supplied?.pullRequests ?? createPullRequests(studio, options),
+    limits: options.supplied?.limits ?? createLimits(studio, options),
+  }
+}
+
+function createPullRequests(studio: MainHost, options: { now: () => number; log: (message: string) => void }): PullRequestSource {
   let pullRequests = silentPullRequests()
   if (studio.supports('pull-requests')) {
     try {
@@ -342,6 +354,10 @@ export function createSources(studio: MainHost, options: { now: () => number; lo
       options.log(`Sprint Engine cannot reach BuildDog's pull requests, so merges do not move tasks: ${messageOf(error)}`)
     }
   }
+  return pullRequests
+}
+
+function createLimits(studio: MainHost, options: { now: () => number; log: (message: string) => void }): LimitSource {
   let limits = unknownLimits()
   if (studio.supports('usage-limits')) {
     try {
@@ -350,5 +366,5 @@ export function createSources(studio: MainHost, options: { now: () => number; lo
       options.log(`Sprint Engine cannot reach BuildDog's plan limits, so nothing waits for one: ${messageOf(error)}`)
     }
   }
-  return { pullRequests, limits }
+  return limits
 }

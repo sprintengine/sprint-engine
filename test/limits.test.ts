@@ -257,3 +257,21 @@ test('a first reading of the limits that never comes holds nothing up for long, 
   assert.equal(chats().length, 1)
   assert.equal(logs.filter((message) => /plan limits/.test(message)).length, 1)
 })
+
+test('the worker builds only the sources that it was not handed, so no subscription is left open', async () => {
+  let subscriptions = 0
+  await setup({
+    services: {
+      'usage-limits.module-service': (registry) => ({
+        ...registry,
+        onChanged: (...args: unknown[]) => {
+          subscriptions += 1
+          return registry.onChanged?.(...args)
+        },
+      }),
+    },
+    // The test hands the worker its own limits source.
+    usageLimitsService: (service) => service,
+  })
+  assert.equal(subscriptions, 1)
+})
