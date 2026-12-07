@@ -343,6 +343,8 @@ export function createLauncher(deps: LauncherDeps) {
 
   const pump = async (root: string): Promise<void> => {
     if (!chats) return
+    // Nothing starts on a limit that the board has not read yet.
+    await deps.limits.ready()
     const now = deps.now()
     const settings = await engine.settings(root)
     let index = await engine.readIndex(root)

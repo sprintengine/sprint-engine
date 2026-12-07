@@ -45,7 +45,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
   const boards = createBoards(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const log = (message: string): void => console.warn(message)
-  const sources: Sources = { ...createSources(studio, { log }), ...options.sources }
+  const sources: Sources = { ...createSources(studio, { now, log }), ...options.sources }
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 
   launcher = createLauncher({
@@ -89,6 +89,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   studio.onShutdownBegin(() => {
     for (const stop of stops) stop()
     sources.pullRequests.close()
+    sources.limits.close()
     board.stop()
   })
 

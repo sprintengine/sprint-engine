@@ -15,7 +15,8 @@
     "storage:own",
     "workspace:read",
     "conversation:own",
-    "pull-requests:read"
+    "pull-requests:read",
+    "limits:read"
   ],
   "main": "src/main.ts",
   "background": true,

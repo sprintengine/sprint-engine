@@ -2,12 +2,18 @@
 // stand-in sources the test drives, for the tests of what the board does by
 // itself.
 
-import { getPullRequestService, type McpConnectionMetadata, type McpToolResult, type ModulePullRequestService } from '@builddog/extension-sdk'
-import { createFakeMainHost } from '@builddog/extension-sdk/testing'
+import {
+  getPullRequestService,
+  getUsageLimitsService,
+  type McpConnectionMetadata,
+  type McpToolResult,
+  type ModulePullRequestService,
+  type ModuleUsageLimitsService,
+} from '@builddog/extension-sdk'
+import { createFakeMainHost, type FakeUsageLimitWindow } from '@builddog/extension-sdk/testing'
 
 import { createWorker } from '../extension/src/main'
-import { pullRequestsFrom } from '../extension/src/sources'
-import { type FakeLimits, fakeLimits } from './doubles'
+import { limitsFrom, pullRequestsFrom } from '../extension/src/sources'
 import { manifest } from './manifest'
 
 export const ROOT = '/Users/dev/projects/app'
@@ -19,9 +25,10 @@ type SetupOptions = {
   /** What an earlier run left in storage, for a test of the app opening again. */
   storage?: { global?: Record<string, unknown>; workspaces?: Record<string, Record<string, unknown>> }
   clock?: number
-  limits?: FakeLimits
   /** Stands between the worker and the app's pull request service, for a test of its refusals. */
   pullRequestService?: (service: ModulePullRequestService) => ModulePullRequestService
+  /** Stands between the worker and the app's usage limits service. */
+  usageLimitsService?: (service: ModuleUsageLimitsService) => ModuleUsageLimitsService
   capabilities?: readonly string[]
   /** Permissions that the owner did not grant, which the fake host then refuses. */
   withhold?: readonly string[]
@@ -41,16 +48,21 @@ export async function setup(options: SetupOptions = {}) {
   })
   // A chat in a worktree needs a git repository.
   fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
+  const limits = drivenLimits(fake, options.limitClis ?? ['claude-code', 'codex'])
   await options.before?.(fake)
-  const limits = options.limits ?? fakeLimits(options.limitClis)
   const logs: string[] = []
   const wrap = options.pullRequestService
+  const wrapLimits = options.usageLimitsService
+  const say = (message: string) => logs.push(message)
   const worker = createWorker(fake.host, {
     now: () => clock,
     ticking: false,
     // Without a wrapper, the worker reaches the fake host's pull request
     // service itself, as it reaches BuildDog's.
-    sources: { limits, ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), (message) => logs.push(message)) } : {}) },
+    sources: {
+      ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), say) } : {}),
+      ...(wrapLimits ? { limits: limitsFrom(wrapLimits(getUsageLimitsService(fake.host)), () => clock, say) } : {}),
+    },
     // The fake puts a chat's worktree at `<project>-worktrees/<name>`.
     projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),
   })
@@ -76,6 +88,37 @@ export async function setup(options: SetupOptions = {}) {
     advance: (ms: number) => (clock += ms),
     now: () => clock,
     chats: () => fake.services.conversations.all(),
+  }
+}
+
+/**
+ * The plan limits that BuildDog has heard from the CLIs, as the fake host
+ * keeps them, set the way a test thinks of them: a CLI's plan, or one model's
+ * window, is at its limit or not, and resets at a time. The CLIs named have a
+ * plan from the start, with nothing limited, as Claude Code and Codex on a
+ * subscription do once they have run; any other CLI has none.
+ */
+function drivenLimits(fake: ReturnType<typeof createFakeMainHost>, clis: readonly string[]) {
+  const windows = new Map<string, Map<string, FakeUsageLimitWindow>>()
+  const put = (cli: string) => fake.services.usageLimits.set({ cli, windows: [...(windows.get(cli)?.values() ?? [])] })
+  for (const cli of clis) {
+    windows.set(cli, new Map())
+    put(cli)
+  }
+  return {
+    /** Sets where a CLI's limit stands, for its whole plan or for one model's family. */
+    set(cli: string, state: { limited: boolean; resetsAt: number | null }, model?: string) {
+      const own = windows.get(cli) ?? new Map<string, FakeUsageLimitWindow>()
+      windows.set(cli, own)
+      const id = model ? `seven_day_${model}` : 'five_hour'
+      own.set(id, {
+        id,
+        status: state.limited ? 'rejected' : 'allowed',
+        resetsAt: state.resetsAt,
+        ...(model ? { scope: 'model' as const, model } : {}),
+      })
+      put(cli)
+    },
   }
 }
 

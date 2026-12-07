@@ -4,7 +4,16 @@
 // not depend on the shape of the services, and an older BuildDog without them
 // gets a stand-in that reports nothing.
 
-import { getPullRequestService, type MainHost, type ModulePullRequest, type ModulePullRequestService } from '@builddog/extension-sdk'
+import {
+  getPullRequestService,
+  getUsageLimitsService,
+  type MainHost,
+  type ModulePullRequest,
+  type ModulePullRequestService,
+  type ModuleUsageLimitsService,
+  type UsageLimits,
+  usageLimitFor,
+} from '@builddog/extension-sdk'
 
 /** A pull request the app saw merge, as the board spelled it when it asked to watch it. */
 export type MergedPullRequest = { url: string }
@@ -39,6 +48,14 @@ export type LimitSource = {
   supported(): string[]
   /** Hears that some limit changed. Returns the unsubscriber. */
   onChange(listener: () => void): () => void
+  /**
+   * Resolves once the first reading is in, so that the board never starts a
+   * chat on a limit it has not read yet. It resolves even when the reading
+   * failed, and the board then knows no limits.
+   */
+  ready(): Promise<void>
+  /** Stops listening, when the worker stops. */
+  close(): void
 }
 
 export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known: false }
@@ -50,7 +67,7 @@ export function silentPullRequests(): PullRequestSource {
 
 /** A limit source that knows no limits, for a BuildDog without the service. */
 export function unknownLimits(): LimitSource {
-  return { current: () => UNKNOWN_LIMIT, supported: () => [], onChange: () => () => {} }
+  return { current: () => UNKNOWN_LIMIT, supported: () => [], onChange: () => () => {}, ready: async () => {}, close: () => {} }
 }
 
 /**
@@ -164,13 +181,83 @@ export function pullRequestsFrom(service: ModulePullRequestService, log: (messag
   }
 }
 
+/**
+ * A limit source backed by the app's usage limits service.
+ *
+ * It keeps the latest reading, which `get` answers when the worker starts and
+ * `onChanged` replaces whenever a reading changes it, so the launcher can ask
+ * about a CLI and model at once. A CLI with no snapshot is one that the app
+ * reports no limits for: any CLI but Claude Code and Codex, and those two on
+ * an API key.
+ *
+ * While a CLI and model are held back, `usageLimitFor` answers until when.
+ * When they are not, the time that a start waiting for "the limit's reset"
+ * waits for is the soonest reset among the plan's own windows, which hold
+ * back every chat on the CLI: the session window, as a rule. Nothing is sent
+ * when a reset time passes, so each question compares it with the clock.
+ */
+export function limitsFrom(service: ModuleUsageLimitsService, now: () => number, log: (message: string) => void): LimitSource {
+  let latest: UsageLimits = { snapshots: [] }
+  let changedSince = false
+  const listeners = new Set<() => void>()
+  const tell = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
+  let stop = (): void => {}
+  try {
+    stop = service.onChanged((limits) => {
+      latest = limits
+      changedSince = true
+      tell()
+    })
+  } catch (error) {
+    log(`Sprint Engine cannot hear changes to the plan limits: ${messageOf(error)}`)
+  }
+  const first = service.get().then(
+    (limits) => {
+      // A change heard while the first reading was on its way is newer.
+      if (changedSince) return
+      latest = limits
+      tell()
+    },
+    (error: unknown) => log(`Sprint Engine cannot read the plan limits, so nothing waits for one: ${messageOf(error)}`),
+  )
+  return {
+    current(cli, model) {
+      const snapshot = latest.snapshots.find((candidate) => candidate.cli === cli)
+      if (!snapshot) return UNKNOWN_LIMIT
+      const at = now()
+      const answer = usageLimitFor(latest, { cli, ...(model ? { model } : {}), now: at })
+      if (answer.limited) return { limited: true, resetsAt: answer.resetsAt, known: true }
+      const resets = snapshot.windows
+        .filter((window) => window.scope === undefined && window.resetsAt !== null && window.resetsAt > at)
+        .map((window) => window.resetsAt as number)
+      return { limited: false, resetsAt: resets.length > 0 ? Math.min(...resets) : null, known: true }
+    },
+    supported: () => latest.snapshots.map((snapshot) => snapshot.cli),
+    onChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    ready: () => first,
+    close() {
+      listeners.clear()
+      try {
+        stop()
+      } catch {
+        // The app has already let go of it.
+      }
+    },
+  }
+}
+
 export type Sources = { pullRequests: PullRequestSource; limits: LimitSource }
 
 /**
  * The sources the worker uses on this host: the app's services where the
  * host has them, and the stand-ins on an older BuildDog.
  */
-export function createSources(studio: MainHost, options: { log: (message: string) => void }): Sources {
+export function createSources(studio: MainHost, options: { now: () => number; log: (message: string) => void }): Sources {
   let pullRequests = silentPullRequests()
   if (studio.supports('pull-requests')) {
     try {
@@ -179,5 +266,13 @@ export function createSources(studio: MainHost, options: { log: (message: string
       options.log(`Sprint Engine cannot reach BuildDog's pull requests, so merges do not move tasks: ${messageOf(error)}`)
     }
   }
-  return { pullRequests, limits: unknownLimits() }
+  let limits = unknownLimits()
+  if (studio.supports('usage-limits')) {
+    try {
+      limits = limitsFrom(getUsageLimitsService(studio), options.now, options.log)
+    } catch (error) {
+      options.log(`Sprint Engine cannot reach BuildDog's plan limits, so nothing waits for one: ${messageOf(error)}`)
+    }
+  }
+  return { pullRequests, limits }
 }
