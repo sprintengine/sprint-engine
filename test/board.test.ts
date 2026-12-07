@@ -149,6 +149,40 @@ test('a refused move puts the card back and says why', async () => {
   await view.unmount()
 })
 
+test('when a move is refused, the moves queued behind it are dropped, the board is read again, and one toast says why', async () => {
+  const board = await setup()
+  const refusal = 'The board could not save task.t1: the disk is full.'
+  let moves = 0
+  const view = await mountPanel(panel, {
+    manifest,
+    main: board.fake,
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    results: {
+      'worker.operate': (params: unknown) => {
+        const { method, params: inner } = params as { method: string; params: unknown }
+        if (method === 'task.move' && ++moves === 1) return { ok: false, code: 'storage', message: refusal }
+        return board.fake.methods.operate(method, inner)
+      },
+    },
+  })
+  for (const title of ['A', 'B']) await board.fake.methods.operate('task.add', { ...ws, title })
+  await view.post('board.changed', {})
+  await view.settled()
+  // Three moves before the first is answered; the last names A's lane outright.
+  moveCard({ cardId: 't1', fromLaneId: 'triage', toLaneId: 'ready', index: 0 })
+  moveCard({ cardId: 't2', fromLaneId: 'triage', toLaneId: 'ready', index: 1 })
+  moveCard({ cardId: 't1', fromLaneId: 'ready', toLaneId: 'in_progress', index: 0 })
+  await view.settled()
+  assert.equal(moves, 1, 'only the refused move reached the worker')
+  assert.deepEqual(cardsIn(view, 'triage'), ['A', 'B'])
+  assert.deepEqual(cardsIn(view, 'ready'), [])
+  assert.deepEqual(cardsIn(view, 'in_progress'), [])
+  assert.deepEqual((await board.engine.list(ROOT)).map((row) => row.lane), ['triage', 'triage'])
+  assert.deepEqual(view.studio.toasts.map((toast) => toast.message), [refusal])
+  await view.unmount()
+})
+
 test('a task typed in Triage’s foot is drawn at once and saved by the worker', async () => {
   const { engine, view } = await open()
   await view.type({ label: 'Add a task to Triage' }, 'Write the tests', { submit: true })

@@ -136,11 +136,16 @@ export function moveCard(move: BoardMove): void {
 
 function send(move: PendingMove): void {
   moving = moving.then(async () => {
+    // A move dropped after an earlier one was refused is never sent.
+    if (!read(pendingMoves).some((each) => each.seq === move.seq)) return
     const answer = await call('task.move', { id: move.id, lane: move.lane, index: move.index })
     if (answer.ok) {
       update(pendingMoves, (list) => list.map((each) => (each.seq === move.seq ? { ...each, settledAt: started } : each)))
     } else {
-      update(pendingMoves, (list) => list.filter((each) => each.seq !== move.seq))
+      // Every move still queued was worked out as if this one had been
+      // saved, so none of them is sent: the board is read again, and the
+      // person sees where the cards really are, with one toast.
+      update(pendingMoves, (list) => list.filter((each) => each.settledAt !== undefined))
       report(answer.message)
     }
     void refresh()
