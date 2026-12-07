@@ -198,7 +198,7 @@ export async function sendBack(id: string): Promise<void> {
   const answer = await call('task.send-back', { id, note })
   if (!answer.ok) {
     // The task may have left review since the drawer read it: the drawer reads it again.
-    report(answer.message)
+    report(`${answer.message} Your note was not sent, and it is not in the task’s log.`)
     void readDetail()
     void refresh()
     return

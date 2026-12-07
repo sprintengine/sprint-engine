@@ -352,7 +352,7 @@ test('a late Send back or Done does not reopen or finish a task that left review
   await view.settled()
   assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
   assert.equal((await engine.get(ROOT, 't1')).log.at(-1)?.text, 'Moved to Done.')
-  assert.deepEqual(view.studio.toasts.at(-1)?.message, 'Task t1 is in Done now, so it was not sent back.')
+  assert.deepEqual(view.studio.toasts.at(-1)?.message, 'Task t1 is in Done now, so it was not sent back. Your note was not sent, and it is not in the task’s log.')
   // The drawer read the task again, and a task in Done has no answer to give.
   assert.equal(view.find({ type: 'Button', text: 'Send back' }), null)
   await view.dismiss({ type: 'Drawer' })
