@@ -312,3 +312,20 @@ test('an add whose index write fails leaves no task behind', async () => {
   assert.equal(next.id, 't2')
   assert.deepEqual((await engine.list(ROOT)).map((row) => row.title), ['A', 'B'])
 })
+
+test('a task whose start is not due cannot be taken by id, nor reserved by the launcher', async () => {
+  const { engine, tick } = setup()
+  await engine.add(ROOT, { title: 'Later', lane: 'ready' }, { kind: 'owner' })
+  await engine.setStart(ROOT, 't1', { kind: 'at', at: 1_000_000 + 60_000 })
+  await assert.rejects(engine.take(ROOT, 't1', alice, { ownChat: false }), /starts at .* UTC, and cannot be taken before then/)
+  assert.equal(await engine.markLaunching(ROOT, 't1', 'c1'), null)
+  await engine.setStart(ROOT, 't1', { kind: 'reset', after: 1_000_000 + 60_000 })
+  await assert.rejects(engine.take(ROOT, 't1', alice, { ownChat: false }), /plan limit to reset/)
+
+  // With no start rule and pick-up off, the launcher has nothing to reserve.
+  await engine.setStart(ROOT, 't1', null)
+  assert.equal(await engine.markLaunching(ROOT, 't1', 'c2'), null)
+  await engine.setStart(ROOT, 't1', { kind: 'at', at: 1_000_000 + 60_000 })
+  tick(60_000)
+  assert.ok(await engine.markLaunching(ROOT, 't1', 'c3'))
+})

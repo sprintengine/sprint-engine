@@ -99,6 +99,11 @@ export function whoOf(actor: Actor): Who {
   }
 }
 
+const notDueYet = (task: Task): string =>
+  task.start?.kind === 'at'
+    ? `Task ${task.id} starts at ${new Date(task.start.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, and cannot be taken before then.`
+    : `Task ${task.id} waits for its CLI's plan limit to reset, and cannot be taken before then.`
+
 const emptyCounts = (): Record<Lane, number> => ({ triage: 0, ready: 0, in_progress: 0, in_review: 0, done: 0 })
 
 /** Whether a Ready task's start rule lets it start now. */
@@ -425,6 +430,9 @@ export function createEngine(deps: EngineDeps) {
               `Task ${id} is in ${LANE_TITLES[task.lane]}${held}. Only a Ready task can be taken.`,
             )
           }
+          // The chat that the board started for a task already holds it by
+          // now (the call waits for the launch), so this refuses only others.
+          if (!startIsDue(task.start, now)) throw new OpError('conflict', notDueYet(task))
         } else {
           const free = (row: TaskRow | Task) =>
             row.lane === 'ready' && !row.archived && !row.holder && startIsDue(row.start, now) && !launchIsActive(row, now)
@@ -474,6 +482,11 @@ export function createEngine(deps: EngineDeps) {
         const now = deps.now()
         if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task, now)) return null
         if (task.launch?.failed) return null
+        // The owner may have postponed the task, or turned pick-up off, while
+        // the launcher was deciding: decide again under the lock.
+        const settings = await store.readSettings()
+        if (!startIsDue(task.start, now)) return null
+        if (!settings.pickUpReady && task.start === undefined) return null
         const before = structuredClone(task)
         task.launch = { at: now, commandId }
         delete task.limitWait
