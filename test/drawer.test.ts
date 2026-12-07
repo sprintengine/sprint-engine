@@ -9,8 +9,9 @@ import { mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 import { bodyToDraw, chatTarget, linksOf, NOTES_SHOWN, notesOf } from '../extension/src/board/detail'
 import type { TaskDetail } from '../extension/src/methods'
 import type { Task } from '../extension/src/model'
-import { confirmDelete } from '../extension/src/board/task-state'
+import { confirmDelete, heardDetail, openTaskDrawer, setTaskAgent } from '../extension/src/board/task-state'
 import * as panel from '../extension/src/panel'
+import { sampleBoard, sampleDetail } from '../extension/src/panel.check'
 import { asChat, ROOT, setup } from './harness'
 import { manifest } from './manifest'
 
@@ -521,6 +522,42 @@ test('a second press of Delete while the first is on its way does nothing', asyn
   const deletes = view.studio.calls.filter((call) => (call.params as { method?: string }).method === 'task.delete')
   assert.equal(deletes.length, 1)
   assert.deepEqual(view.studio.toasts, [])
+  await view.unmount()
+})
+
+test('a change that the worker answers late gives way to a read of the task that was drawn meanwhile', async () => {
+  const board = sampleBoard()
+  const first = sampleDetail('t4')
+  assert.ok(first)
+  const newer: TaskDetail = { ...first, task: { ...first.task, title: 'Read after the change', cli: 'codex', model: 'gpt-5.5' } }
+  const older: TaskDetail = { ...first, task: { ...first.task, title: 'Answered by the change', cli: 'codex', model: 'gpt-5.5' } }
+  let shown = first
+  let answer: (value: unknown) => void = () => {}
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    chatRuntimes: RUNTIMES,
+    results: {
+      'worker.read': (params: unknown) => {
+        const { method } = params as { method: string }
+        return { ok: true, result: method === 'task.detail' ? shown : method === 'board.archived' ? [] : board }
+      },
+      'worker.operate': () => new Promise((resolve) => (answer = resolve)),
+    },
+  })
+  await view.settled()
+  openTaskDrawer('t4')
+  await view.settled()
+  const changing = setTaskAgent('t4', { cli: 'codex', model: 'gpt-5.5' })
+  // The worker pushes a change, and the drawer reads the task again before the change answers.
+  shown = newer
+  heardDetail({})
+  // The change is still on its way, so the panel cannot settle: a short wait lets the read come back.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  answer({ ok: true, result: older.task })
+  await changing
+  await view.settled()
+  assert.equal(nodes(view.tree(), 'Drawer')[0]?.props.title, 'Read after the change')
   await view.unmount()
 })
 

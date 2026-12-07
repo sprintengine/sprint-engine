@@ -9,7 +9,7 @@
 import { type AgentChoice, atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
 import type { StartInput, TaskDetail } from '../methods'
-import type { Lane, TaskRow } from '../model'
+import type { Lane, Task, TaskRow } from '../model'
 import { BODY_EDIT_MAX, type ChatTarget, drawable } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
@@ -53,9 +53,23 @@ export const reply = atom<{ id: string; text: string } | null>('board.reply', nu
  */
 export const deleting = atom<{ id: string; title: string; open: boolean } | null>(null)
 
-/** How many reads of the task have started, and the newest one drawn: an older read that comes back late is dropped. */
+/**
+ * How many reads of the task, and changes to it, have started, and the newest
+ * one drawn: an older answer that comes back late is dropped.
+ */
 let started = 0
 let drawn = 0
+
+/**
+ * Draws the task that a change answered with, in the same order as the reads:
+ * a read that started after the change and was drawn already is as new, so
+ * the change's answer gives way to it.
+ */
+function drawChanged(id: string, number: number, task: Task): void {
+  if (number <= drawn) return
+  drawn = number
+  update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task } } : now))
+}
 
 /** Reads the task that the drawer shows. */
 export async function readDetail(): Promise<void> {
@@ -245,6 +259,7 @@ export async function saveEdit(id: string): Promise<void> {
   if (title !== drawable(draft.titleWas).trim()) Object.assign(change, { title, titleWas: draft.titleWas })
   if (draft.bodyWas !== undefined && draft.body !== drawable(draft.bodyWas)) Object.assign(change, { body: draft.body, bodyWas: draft.bodyWas })
   if (change.title !== undefined || change.body !== undefined) {
+    const number = ++started
     const answer = await call('task.edit', { id, ...change })
     if (!answer.ok) {
       if (answer.code === 'conflict') await restartEdit(id)
@@ -252,7 +267,7 @@ export async function saveEdit(id: string): Promise<void> {
       void readDetail()
       return
     }
-    set(detail, { id, detail: { ...shown.detail, task: answer.result } })
+    drawChanged(id, number, answer.result)
   }
   cancelEdit(id)
   void refresh()
@@ -310,8 +325,9 @@ export async function confirmDelete(): Promise<void> {
 export async function setTaskAgent(id: string, choice: AgentChoice): Promise<void> {
   const saving = { for: id, cli: choice.cli, ...(choice.model ? { model: choice.model } : {}) }
   set(agentSaving, saving)
+  const number = ++started
   const answer = await call('task.set-agent', { id, cli: choice.cli, model: choice.model ?? null })
-  if (answer.ok) update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task: answer.result } } : now))
+  if (answer.ok) drawChanged(id, number, answer.result)
   else report(answer.message)
   update(agentSaving, (now) => (now === saving ? null : now))
   void refresh()
@@ -345,12 +361,13 @@ export function chooseStartTime(id: string, at: number | null): void {
 }
 
 async function saveStart(id: string, start: StartInput): Promise<void> {
+  const number = ++started
   const answer = await call('task.set-start', { id, start })
   if (!answer.ok) {
     report(answer.message)
     return
   }
-  update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task: answer.result } } : now))
+  drawChanged(id, number, answer.result)
   if (start !== null && answer.result.lane === 'triage') moveTaskTo(id, 'ready')
   void refresh()
 }
