@@ -6,12 +6,12 @@
 // `board.changed`, so the drawer follows what agents and the board do to the
 // task while it is open.
 
-import { atom, host, read, set, update } from '@builddog/extension-sdk/components'
+import { type AgentChoice, atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
 import type { TaskDetail } from '../methods'
 import type { Lane } from '../model'
 import type { ChatTarget } from './detail'
-import { call, isMine, moveTaskTo, refresh, report } from './state'
+import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
 /** The task that the drawer shows, by its id, or null while it is closed. Keyed, so a development reload keeps it open. */
 export const openTask = atom<string | null>('board.open', null)
@@ -198,5 +198,20 @@ export async function confirmDelete(): Promise<void> {
     return
   }
   closeTask(asked.id)
+  void refresh()
+}
+
+/**
+ * The task's own agent, from the picker in its drawer. The effort that the
+ * picker also reports is not kept, because the conversation service cannot
+ * start a chat with one.
+ */
+export async function setTaskAgent(id: string, choice: AgentChoice): Promise<void> {
+  const saving = { for: id, cli: choice.cli, ...(choice.model ? { model: choice.model } : {}) }
+  set(agentSaving, saving)
+  const answer = await call('task.set-agent', { id, cli: choice.cli, model: choice.model ?? null })
+  if (answer.ok) update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task: answer.result } } : now))
+  else report(answer.message)
+  update(agentSaving, (now) => (now === saving ? null : now))
   void refresh()
 }

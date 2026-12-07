@@ -21,6 +21,7 @@ import {
 } from '../extension/src/board/view'
 import type { BoardView, TaskDetail } from '../extension/src/methods'
 import { type Lane, LIMITS, type Note, oneLine, type TaskRow } from '../extension/src/model'
+import { NO_BOARD_AGENT } from '../extension/src/board/header'
 import * as panel from '../extension/src/panel'
 import { sampleBoard } from '../extension/src/panel.check'
 import { ROOT, setup } from './harness'
@@ -28,9 +29,15 @@ import { manifest } from './manifest'
 
 const ws = { workspaceId: 'ws-app' }
 
+/** The chat runtimes that BuildDog's agent picker lists on this machine. */
+const RUNTIMES = [
+  { id: 'claude-code', label: 'Claude Code', available: true, models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }], lastSelected: true },
+  { id: 'codex', label: 'Codex', available: true, models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }], lastSelected: false },
+]
+
 async function open(options: Parameters<typeof setup>[0] = {}) {
   const board = await setup(options)
-  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app' })
+  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app', chatRuntimes: RUNTIMES })
   await view.settled()
   return { ...board, view }
 }
@@ -312,25 +319,30 @@ test('a feature typed under the list is added and shown', async () => {
   await view.unmount()
 })
 
-test('the switch turns pick-up on, and is off and disabled, saying why, while the board has no agent', async () => {
+test('the board’s agent is chosen in the header, and with one the switch turns pick-up on', async () => {
   const label = 'Agents pick up ready tasks, 3 at a time'
-  const why = 'The board’s agent cannot be chosen yet, so agents do not pick up tasks by themselves.'
-  const bare = await open({ boardCli: null })
-  const off = bare.view.find({ type: 'Switch', label })
+  const picker = { label: 'Agent for the board’s tasks' }
+  const { engine, view } = await open({ boardCli: null })
+  const off = view.find({ type: 'Switch', label })
   assert.equal(off?.props.checked, false)
   assert.equal(off?.props.disabled, true)
-  assert.ok(bare.view.find({ type: 'Text', text: why }))
-  // No Select stands in for the agent picker.
-  assert.equal(bare.view.find({ type: 'Select' }), null)
-  await bare.view.unmount()
+  assert.ok(view.find({ type: 'Text', text: NO_BOARD_AGENT }))
+  // The picker stands on BuildDog's first runtime, which the board has not chosen.
+  assert.equal(view.valueOf(picker), null)
 
-  const { engine, view } = await open()
-  assert.equal(view.find({ type: 'Text', text: why }), null)
+  await view.pick(picker, { cli: 'codex', model: 'gpt-5.5', effort: 'high' })
+  await view.settled()
+  // The effort is not kept: the conversation service cannot start a chat with one.
+  assert.deepEqual(await engine.settings(ROOT), { pickUpReady: false, maxAgents: 3, cli: 'codex', model: 'gpt-5.5' })
+  assert.deepEqual(view.valueOf(picker), { cli: 'codex', model: 'gpt-5.5' })
+  assert.equal(view.find({ type: 'Text', text: NO_BOARD_AGENT }), null)
   assert.equal(view.find({ type: 'Switch', label })?.props.disabled, undefined)
   await view.toggle({ label })
   await view.settled()
   assert.equal(view.valueOf({ label }), true)
   assert.equal((await engine.settings(ROOT)).pickUpReady, true)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
 

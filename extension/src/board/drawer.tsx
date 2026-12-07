@@ -11,6 +11,7 @@
 
 import {
   AgentIcon,
+  AgentPicker,
   Box,
   Button,
   Callout,
@@ -66,9 +67,11 @@ import {
   reply,
   saveEdit,
   sendBack,
+  setTaskAgent,
   startEdit,
   writeReply,
 } from './task-state'
+import { agentSaving } from './state'
 import { CARD_LINE_MAX } from './view'
 
 function LinkRow({ part }: { part: LinkPart }) {
@@ -195,7 +198,24 @@ function ReviewAnswer({ id }: { id: string }) {
   )
 }
 
-function DetailBody({ id }: { id: string }) {
+/**
+ * What starts a task in Triage or Ready: its agent, chosen with BuildDog's
+ * own picker. A task without an agent of its own runs on the board's, so the
+ * picker shows the board's until the person chooses.
+ */
+function StartRow({ task, settings }: { task: Task; settings: BoardView['settings'] }) {
+  const saving = read(agentSaving)
+  const own = task.cli ? { cli: task.cli, ...(task.model ? { model: task.model } : {}) } : null
+  const board = settings.cli ? { cli: settings.cli, ...(settings.model ? { model: settings.model } : {}) } : null
+  const shown = saving?.for === task.id ? saving : (own ?? board)
+  return (
+    <Row gap="sm" align="center" wrap>
+      <AgentPicker label="Agent for this task" {...(shown ?? {})} onChange={(choice) => setTaskAgent(task.id, choice)} />
+    </Row>
+  )
+}
+
+function DetailBody({ id, view }: { id: string; view: BoardView }) {
   const shown = read(detail)
   const error = read(detailError)
   if (!shown || shown.id !== id) {
@@ -235,6 +255,7 @@ function DetailBody({ id }: { id: string }) {
           {hiddenLinks > 0 ? <Text muted>{hiddenLinkWords(hiddenLinks)}</Text> : null}
         </Stack>
       ) : null}
+      {(task.lane === 'triage' || task.lane === 'ready') && !task.archived ? <StartRow task={task} settings={view.settings} /> : null}
       {inReview ? <ReviewAnswer id={id} /> : null}
       {notes.length > 0 ? (
         <Stack gap="sm">
@@ -262,7 +283,7 @@ export function TaskDrawer({ view }: { view: BoardView }) {
   // Drawn while closed too, so that it can slide shut.
   return (
     <Drawer title={titleOf(id, view)} open={id !== null} onClose={() => closeTask(id)}>
-      {id ? <DetailBody id={id} /> : null}
+      {id ? <DetailBody id={id} view={view} /> : null}
     </Drawer>
   )
 }

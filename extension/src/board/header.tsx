@@ -1,21 +1,30 @@
-// The board's header: its name and project, and the switch that lets agents
-// pick up Ready tasks by themselves.
+// The board's header: its name and project, the board's agent, and the switch
+// that lets agents pick up Ready tasks by themselves.
 //
-// The worker refuses pick-up until the board has a default CLI, because it
-// checks that CLI's plan limit before it starts a chat. The board's agent is
-// chosen with BuildDog's agent picker, which the catalogue does not have yet,
-// so until then a board without a CLI shows the switch off and disabled, and
-// `BoardAgent` says why in the place where the picker will go.
+// The board's agent is chosen with BuildDog's own agent picker. It is the CLI
+// and model that a task without its own runs on. The worker refuses pick-up
+// until the board has a default CLI, because it checks that CLI's plan limit
+// before it starts a chat. So a board without a CLI shows the switch off and
+// disabled. Its picker then stands on the first runtime that BuildDog offers,
+// which the board has not chosen, so a sentence beside it says what to do.
 
-import { Heading, Row, Stack, Switch, Text, read } from '@builddog/extension-sdk/components'
+import { AgentPicker, Heading, Row, Stack, Switch, Text, read } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from '../methods'
-import { pickUpRefusal, pickUpSaving, setPickUp } from './state'
+import { agentSaving, pickUpRefusal, pickUpSaving, setBoardAgent, setPickUp } from './state'
 
-/** Where the board's agent picker will go. For now it only says, on a board without a CLI, why pick-up is off. */
+/** The words beside the picker while the board has no agent. */
+export const NO_BOARD_AGENT = 'Choose the board’s agent so that agents can pick up tasks.'
+
 function BoardAgent({ settings }: { settings: BoardView['settings'] }) {
-  if (settings.cli) return null
-  return <Text muted>The board’s agent cannot be chosen yet, so agents do not pick up tasks by themselves.</Text>
+  const saving = read(agentSaving)
+  const shown = saving?.for === 'board' ? saving : settings.cli ? { cli: settings.cli, ...(settings.model ? { model: settings.model } : {}) } : null
+  return (
+    <Row gap="sm" align="center">
+      {shown ? null : <Text muted>{NO_BOARD_AGENT}</Text>}
+      <AgentPicker label="Agent for the board’s tasks" {...(shown ?? {})} onChange={(choice) => setBoardAgent(choice)} />
+    </Row>
+  )
 }
 
 export function BoardHeader({ view }: { view: BoardView }) {

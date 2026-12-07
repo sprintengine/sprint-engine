@@ -15,9 +15,15 @@ import { manifest } from './manifest'
 
 const ws = { workspaceId: 'ws-app' }
 
+/** The chat runtimes that BuildDog's agent picker lists on this machine. */
+const RUNTIMES = [
+  { id: 'claude-code', label: 'Claude Code', available: true, models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }], lastSelected: true },
+  { id: 'codex', label: 'Codex', available: true, models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }], lastSelected: false },
+]
+
 async function open(options: Parameters<typeof setup>[0] = {}) {
   const board = await setup(options)
-  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app' })
+  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app', chatRuntimes: RUNTIMES })
   await view.settled()
   return { ...board, view }
 }
@@ -404,6 +410,39 @@ test('archive takes a task off the board, and delete asks first, then deletes it
   assert.equal(fake.services.storage.peek('task.t2', ROOT), undefined)
   assert.equal(view.find({ type: 'BoardCard', label: 'Delete me' }), null)
   assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+// --- The agent for a task ------------------------------------------------------------
+
+test('a task in Triage or Ready has an agent picker that shows the board’s agent until the person chooses its own', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'Pick me' }, owner)
+  await engine.add(ROOT, { title: 'Working', lane: 'in_progress' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Pick me' })
+  await view.settled()
+  const picker = { label: 'Agent for this task' }
+  assert.deepEqual(view.valueOf(picker), { cli: 'claude-code' })
+
+  await view.pick(picker, { cli: 'codex', model: 'gpt-5.5', effort: 'high' })
+  await view.settled()
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.cli, 'codex')
+  assert.equal(task.model, 'gpt-5.5')
+  assert.deepEqual(view.valueOf(picker), { cli: 'codex', model: 'gpt-5.5' })
+  // A card shows the agent's mark only, with the model on hover.
+  const card = nodes(view.tree(), 'BoardCard').find((each) => each.props.title === 'Pick me')
+  assert.deepEqual(nodes(card ?? null, 'AgentIcon').map((icon) => icon.props), [{ cli: 'codex', model: 'gpt-5.5' }])
+  assert.doesNotMatch(textOf(card ?? ''), /codex|gpt/i)
+  await view.dismiss({ type: 'Drawer' })
+
+  // A task that a chat works on has no picker: its chat's agent is shown with the chat.
+  await view.press({ type: 'BoardCard', label: 'Working' })
+  await view.settled()
+  assert.equal(view.find(picker), null)
   assert.deepEqual(view.warnings, [])
   await view.unmount()
 })

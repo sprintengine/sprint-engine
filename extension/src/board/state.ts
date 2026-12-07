@@ -9,7 +9,7 @@
 // panel reads the board again and drops what the new read already shows.
 
 import { atom, derived, host, read, set, update, worker } from '@builddog/extension-sdk/components'
-import type { BoardMove } from '@builddog/extension-sdk/components'
+import type { AgentChoice, BoardMove } from '@builddog/extension-sdk/components'
 
 import type { BoardView, SprintMethods } from '../methods'
 import { LANES, type Lane, type TaskRow } from '../model'
@@ -33,6 +33,12 @@ export const pendingAdds = atom<PendingAdd[]>([])
 export const pickUpSaving = atom<boolean | null>(null)
 /** The worker's answer when it refused to change the switch. */
 export const pickUpRefusal = atom<string | null>(null)
+/**
+ * An agent that the person chose in a picker, while the worker saves it: for
+ * the board, or for one task by its id. The picker shows it meanwhile, so it
+ * does not flick back to the old choice before the worker answers.
+ */
+export const agentSaving = atom<{ for: string; cli: string; model?: string } | null>(null)
 /** The feature that the board shows, or null for every feature. Keyed, so a development reload keeps it. */
 export const featureFilter = atom<string | null>('board.feature', null)
 export const taskDraft = atom('board.taskDraft', '')
@@ -241,6 +247,21 @@ export async function setPickUp(on: boolean): Promise<void> {
   if (answer.ok) update(snapshot, (view) => (view ? { ...view, settings: answer.result } : view))
   else set(pickUpRefusal, answer.message)
   set(pickUpSaving, null)
+  void refresh()
+}
+
+/**
+ * The board's agent, from the picker in the header: the CLI and model that a
+ * task without its own runs on. The effort that the picker also reports is
+ * not kept, because the conversation service cannot start a chat with one.
+ */
+export async function setBoardAgent(choice: AgentChoice): Promise<void> {
+  const saving = { for: 'board', cli: choice.cli, ...(choice.model ? { model: choice.model } : {}) }
+  set(agentSaving, saving)
+  const answer = await call('settings.set', { cli: choice.cli, model: choice.model ?? null })
+  if (answer.ok) update(snapshot, (view) => (view ? { ...view, settings: answer.result } : view))
+  else report(answer.message)
+  update(agentSaving, (now) => (now === saving ? null : now))
   void refresh()
 }
 
