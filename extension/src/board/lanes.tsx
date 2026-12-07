@@ -59,7 +59,7 @@ function CardMenu({ row, title }: { row: TaskRow; title: string }) {
         <MenuItem key={lane} label={`Move to ${LANE_TITLES[lane]}`} onSelect={() => moveTask(row.id, lane)} />
       ))}
       <MenuItem label="Archive" onSelect={() => archiveTask(row.id, true)} />
-      <MenuItem label="Delete…" tone="danger" onSelect={() => askDelete(row.id, title)} />
+      <MenuItem label="Delete…" tone="danger" onSelect={() => askDelete(row, title)} />
     </Menu>
   )
 }

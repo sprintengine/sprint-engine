@@ -510,6 +510,28 @@ test('archive takes a task off the board, and delete asks first, then deletes it
   await view.unmount()
 })
 
+test('the delete dialog says that the chat stops when the board’s chat works on the task', async () => {
+  const { engine, owner, view, settled } = await open()
+  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })
+  await engine.add(ROOT, { title: 'Being worked on', lane: 'ready' }, owner)
+  await settled()
+  await engine.add(ROOT, { title: 'Waiting' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  const sentence = () => textOf(nodes(view.tree(), 'Dialog')[0] ?? '')
+
+  await view.choose({ type: 'BoardCard', label: 'Being worked on' }, 'Delete…')
+  await view.settled()
+  assert.match(sentence(), /The chat that the board started for it is stopped too\.$/)
+  await view.dismiss({ role: 'dialog', label: 'Delete “Being worked on” for good?' })
+  await view.settled()
+
+  await view.choose({ type: 'BoardCard', label: 'Waiting' }, 'Delete…')
+  await view.settled()
+  assert.equal(sentence(), 'Its body, links and notes go with it, and it cannot be brought back.')
+  await view.unmount()
+})
+
 test('a second press of Delete while the first is on its way does nothing', async () => {
   const { engine, owner, view } = await open()
   await engine.add(ROOT, { title: 'Delete me once' }, owner)

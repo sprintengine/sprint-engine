@@ -132,7 +132,7 @@ function TaskMenu({ task }: { task: Task }) {
       <Menu label="Actions for this task">
         <IconButton icon="more" label="Actions for this task" variant="ghost" />
         <MenuItem label="Bring back from the archive" icon="refresh" onSelect={() => archiveTask(task.id, false)} />
-        <MenuItem label="Delete for good…" icon="delete" tone="danger" onSelect={() => askDelete(task.id, title)} />
+        <MenuItem label="Delete for good…" icon="delete" tone="danger" onSelect={() => askDelete(task, title)} />
       </Menu>
     )
   }
@@ -144,7 +144,7 @@ function TaskMenu({ task }: { task: Task }) {
         <MenuItem key={lane} label={`Move to ${LANE_TITLES[lane]}`} onSelect={() => moveTask(task.id, lane)} />
       ))}
       <MenuItem label="Archive" icon="lifecycle-archived" onSelect={() => archiveTask(task.id, true)} />
-      <MenuItem label="Delete…" icon="delete" tone="danger" onSelect={() => askDelete(task.id, title)} />
+      <MenuItem label="Delete…" icon="delete" tone="danger" onSelect={() => askDelete(task, title)} />
     </Menu>
   )
 }
@@ -355,7 +355,7 @@ function ArchiveList() {
               <RelativeTime at={row.updatedAt} format="short" muted />
               <Menu label="Actions for this task">
                 <MenuItem label="Bring back from the archive" onSelect={() => archiveTask(row.id, false)} />
-                <MenuItem label="Delete for good…" tone="danger" onSelect={() => askDelete(row.id, title)} />
+                <MenuItem label="Delete for good…" tone="danger" onSelect={() => askDelete(row, title)} />
               </Menu>
             </ListItem>
           )
@@ -405,7 +405,11 @@ export function DeleteDialog() {
       onConfirm={confirmDelete}
       cancelLabel="Keep it"
     >
-      <Text>Its body, links and notes go with it, and it cannot be brought back.</Text>
+      <Text>
+        {asked?.stopsChat
+          ? 'Its body, links and notes go with it, and it cannot be brought back. The chat that the board started for it is stopped too.'
+          : 'Its body, links and notes go with it, and it cannot be brought back.'}
+      </Text>
     </Dialog>
   )
 }

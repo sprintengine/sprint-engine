@@ -51,7 +51,7 @@ export const reply = atom<{ id: string; text: string } | null>('board.reply', nu
  * shows it. A closed dialog keeps the last question, so that it closes with
  * the title that it opened with.
  */
-export const deleting = atom<{ id: string; title: string; open: boolean } | null>(null)
+export const deleting = atom<{ id: string; title: string; open: boolean; stopsChat: boolean } | null>(null)
 
 /**
  * How many reads of the task, and changes to it, have started, and the newest
@@ -283,9 +283,14 @@ async function restartEdit(id: string): Promise<void> {
   )
 }
 
-/** Asks, in a dialog, whether to delete a task for good. */
-export function askDelete(id: string, title: string): void {
-  set(deleting, { id, title, open: true })
+/**
+ * Asks, in a dialog, whether to delete a task for good. The dialog also says
+ * when the delete stops a chat: one that the board started for the task, or
+ * is starting, while the task is not Done and not archived.
+ */
+export function askDelete(task: Pick<TaskRow, 'id' | 'lane' | 'archived' | 'holder' | 'launch'>, title: string): void {
+  const chat = task.holder?.ownChat === true || (task.launch !== undefined && task.launch.failed === undefined)
+  set(deleting, { id: task.id, title, open: true, stopsChat: chat && task.lane !== 'done' && !task.archived })
 }
 
 /** Closes the delete dialog for one task, as it is now, so a late close does not close a newer question. */

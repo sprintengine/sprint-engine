@@ -677,7 +677,7 @@ test('a full board with the largest drawer open still draws inside the catalogue
     await view.settled()
     // The longest answer that the person can write to a task in review, and the dialog that asks before a delete.
     if (lane === 'in_review') writeReply(row.id, costly(LIMITS.note))
-    askDelete(row.id, costly(LIMITS.title))
+    askDelete(row, costly(LIMITS.title))
     await view.settled()
     assert.equal(view.valueOf({ type: 'Drawer' }), true)
     assert.deepEqual(view.errors, [], lane)
