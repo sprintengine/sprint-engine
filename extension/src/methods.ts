@@ -79,7 +79,8 @@ export type SprintMethods = {
   'task.detail': Rd<{ id: string }, TaskDetail>
   /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
   'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
-  'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
+  /** `titleWas` and `bodyWas` are the text that the owner started editing from; a field that changed since is not overwritten. */
+  'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null; titleWas?: string; bodyWas?: string }, Task>
   /** `from` is the lane that the owner saw the task in, for a move that only makes sense from there; the move is refused when the task has left it. */
   'task.move': Op<{ id: string; lane: Lane; index?: number; from?: Lane }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
@@ -228,7 +229,7 @@ export function createMethods(deps: MethodDeps) {
       return engine.add(root, input, { kind: 'owner' })
     }),
 
-    'task.edit': method<SprintMethods['task.edit']>('operate', ['id', 'title', 'body', 'feature'], (input) => {
+    'task.edit': method<SprintMethods['task.edit']>('operate', ['id', 'title', 'body', 'feature', 'titleWas', 'bodyWas'], (input) => {
       const result: Omit<SprintMethods['task.edit']['params'], 'workspaceId'> = { id: id(input) }
       const title = read.text(input, 'title', { max: LIMITS.title, oneLine: true })
       const body = read.text(input, 'body', { max: LIMITS.body })
@@ -237,6 +238,11 @@ export function createMethods(deps: MethodDeps) {
         result.title = title
       }
       if (body !== undefined) result.body = body
+      // The text as the task held it, unchanged: it is compared, never saved.
+      const titleWas = read.text(input, 'titleWas', { max: LIMITS.title })
+      const bodyWas = read.text(input, 'bodyWas', { max: LIMITS.body })
+      if (titleWas !== undefined) result.titleWas = titleWas
+      if (bodyWas !== undefined) result.bodyWas = bodyWas
       if (input.feature === null || input.feature === '') result.feature = null
       else {
         const feature = read.text(input, 'feature', { max: LIMITS.featureName, oneLine: true })

@@ -10,7 +10,7 @@ import { type AgentChoice, atom, host, read, set, update } from '@builddog/exten
 
 import type { StartInput, TaskDetail } from '../methods'
 import type { Lane, TaskRow } from '../model'
-import { type ChatTarget, drawable } from './detail'
+import { BODY_EDIT_MAX, type ChatTarget, drawable } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
 /**
@@ -38,8 +38,12 @@ export const detailError = atom<{ id: string; message: string } | null>(null)
 export const readAt = atom(0)
 /** A start at a set time that the person chose before choosing the time, for one task. */
 export const startChoice = atom<{ id: string; choice: 'at' } | null>(null)
-/** The title and body that the person is editing in the drawer, for one task. */
-export const editing = atom<{ id: string; title: string; body: string } | null>('board.editing', null)
+/**
+ * The title and body that the person is editing in the drawer, for one task,
+ * with the title and body that the edit started from, as the task held them.
+ * A body too long for the form has no starting value, because it is never sent.
+ */
+export const editing = atom<{ id: string; title: string; body: string; titleWas: string; bodyWas?: string } | null>('board.editing', null)
 /** The note that the person is writing to send a task back from review. */
 export const reply = atom<{ id: string; text: string } | null>('board.reply', null)
 /**
@@ -201,8 +205,11 @@ export async function archiveTask(id: string, archived: boolean): Promise<void> 
  * reaches the render.
  */
 export function startEdit(id: string, title: string, body: string): void {
-  set(editing, { id, title: drawable(title), body: drawable(body) })
+  set(editing, { id, title: drawable(title), body: drawable(body), titleWas: title, ...(bodyFits(body) ? { bodyWas: body } : {}) })
 }
+
+/** Whether the form can edit a body: the most that BuildDog's text area holds. */
+export const bodyFits = (body: string): boolean => body.length <= BODY_EDIT_MAX
 
 export function editTitle(id: string, title: string): void {
   update(editing, (now) => (now?.id === id ? { ...now, title: drawable(title) } : now))
@@ -216,8 +223,16 @@ export function cancelEdit(id: string): void {
   update(editing, (now) => (now?.id === id ? null : now))
 }
 
-/** Saves the title and the body that changed. A body too long for the form is never sent. */
-export async function saveEdit(id: string, bodyEditable: boolean): Promise<void> {
+/**
+ * Saves the fields that the person changed, compared with the text that the
+ * edit started from, so that a field that the person did not touch is never
+ * sent and cannot overwrite a newer change. A body too long for the form is
+ * never sent. When a field that the person changed was also changed
+ * elsewhere meanwhile, the worker refuses the save: the form keeps the text,
+ * and now starts from the task as it is, so a second Save replaces the change
+ * on purpose.
+ */
+export async function saveEdit(id: string): Promise<void> {
   const draft = read(editing)
   const shown = read(detail)
   if (!draft || draft.id !== id || shown?.id !== id) return
@@ -226,20 +241,31 @@ export async function saveEdit(id: string, bodyEditable: boolean): Promise<void>
     report('A task needs a title.')
     return
   }
-  const task = shown.detail.task
-  const change: { title?: string; body?: string } = {}
-  if (title !== task.title) change.title = title
-  if (bodyEditable && draft.body !== drawable(task.body)) change.body = draft.body
+  const change: { title?: string; titleWas?: string; body?: string; bodyWas?: string } = {}
+  if (title !== drawable(draft.titleWas).trim()) Object.assign(change, { title, titleWas: draft.titleWas })
+  if (draft.bodyWas !== undefined && draft.body !== drawable(draft.bodyWas)) Object.assign(change, { body: draft.body, bodyWas: draft.bodyWas })
   if (change.title !== undefined || change.body !== undefined) {
     const answer = await call('task.edit', { id, ...change })
     if (!answer.ok) {
-      report(answer.message)
+      if (answer.code === 'conflict') await restartEdit(id)
+      report(answer.code === 'conflict' ? `${answer.message} Your text is still in the form: save again to replace the change, or cancel to see it.` : answer.message)
+      void readDetail()
       return
     }
     set(detail, { id, detail: { ...shown.detail, task: answer.result } })
   }
   cancelEdit(id)
   void refresh()
+}
+
+/** After a refused save, the form starts from the task as it is now, and keeps the person's text. */
+async function restartEdit(id: string): Promise<void> {
+  const answer = await call('task.get', { id })
+  if (!answer.ok) return
+  const task = answer.result
+  update(editing, (now) =>
+    now?.id === id ? { id, title: now.title, body: now.body, titleWas: task.title, ...(bodyFits(task.body) ? { bodyWas: task.body } : {}) } : now,
+  )
 }
 
 /** Asks, in a dialog, whether to delete a task for good. */

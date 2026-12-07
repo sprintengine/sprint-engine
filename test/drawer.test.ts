@@ -384,13 +384,53 @@ test('the title and the body are edited in the drawer, and only what changed is 
   const edits = view.studio.calls
     .filter((call) => (call.params as { method?: string }).method === 'task.edit')
     .map((call) => (call.params as { params: object }).params)
-  assert.deepEqual(edits, [{ id: 't1', body: 'New body, in **Markdown**.', workspaceId: 'ws-app' }])
+  assert.deepEqual(edits, [{ id: 't1', body: 'New body, in **Markdown**.', bodyWas: 'Old body.', workspaceId: 'ws-app' }])
 
   await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
   await view.type({ label: 'Title' }, 'New title', { replace: true, submit: true })
   await view.settled()
   assert.equal((await engine.get(ROOT, 't1')).title, 'New title')
   assert.equal(nodes(view.tree(), 'Drawer')[0]?.props.title, 'New title')
+  await view.unmount()
+})
+
+test('a save sends only the fields that the person changed, and never overwrites a field that changed elsewhere meanwhile', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'Old name', body: 'Body.' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Old name' })
+  await view.settled()
+  const edits = () =>
+    view.studio.calls.filter((call) => (call.params as { method?: string }).method === 'task.edit').map((call) => (call.params as { params: object }).params)
+
+  // An agent's chat or another window changes the body while the person edits only the title.
+  await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
+  await engine.edit(ROOT, 't1', { body: 'Newer body.' }, owner)
+  await view.settled()
+  await view.type({ label: 'Title' }, 'Renamed', { replace: true, submit: true })
+  await view.settled()
+  assert.deepEqual(edits(), [{ id: 't1', title: 'Renamed', titleWas: 'Old name', workspaceId: 'ws-app' }])
+  assert.equal((await engine.get(ROOT, 't1')).body, 'Newer body.')
+  assert.equal((await engine.get(ROOT, 't1')).title, 'Renamed')
+
+  // The body changes elsewhere while the person edits the body too: the save is refused, and the text stays.
+  await view.choose({ role: 'button', label: 'Actions for this task' }, 'Edit the title and body')
+  await view.type({ label: 'Body' }, 'My body.', { replace: true })
+  await engine.edit(ROOT, 't1', { body: 'Newest body.' }, owner)
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).body, 'Newest body.')
+  assert.equal(view.valueOf({ label: 'Body' }), 'My body.')
+  assert.equal(
+    view.studio.toasts.at(-1)?.message,
+    'Task t1 changed since you started editing it, so your text was not saved. Your text is still in the form: save again to replace the change, or cancel to see it.',
+  )
+  // A second Save replaces the change on purpose.
+  await view.press({ type: 'Button', text: 'Save' })
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).body, 'My body.')
+  assert.deepEqual(view.errors, [])
   await view.unmount()
 })
 

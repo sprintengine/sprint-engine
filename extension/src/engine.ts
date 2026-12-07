@@ -78,7 +78,13 @@ export type AddInput = {
   token?: string
 }
 
-export type EditInput = { title?: string; body?: string; feature?: string | null }
+/**
+ * A change to a task's title, body or feature. `titleWas` and `bodyWas` are
+ * the title and body that the owner started editing from: a change to a field
+ * that changed since is refused, so that an edit never overwrites newer text
+ * that the owner has not seen.
+ */
+export type EditInput = { title?: string; body?: string; feature?: string | null; titleWas?: string; bodyWas?: string }
 
 export type TakeResult = { task: Task; already: boolean } | null
 
@@ -471,6 +477,9 @@ export function createEngine(deps: EngineDeps) {
     async edit(root: string, id: string, input: EditInput, actor: Actor) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        const changed = (input.title !== undefined && input.titleWas !== undefined && task.title !== input.titleWas) ||
+          (input.body !== undefined && input.bodyWas !== undefined && task.body !== input.bodyWas)
+        if (changed) throw new OpError('conflict', `Task ${id} changed since you started editing it, so your text was not saved.`)
         const before = structuredClone(task)
         if (input.title !== undefined) task.title = input.title
         if (input.body !== undefined) task.body = input.body
