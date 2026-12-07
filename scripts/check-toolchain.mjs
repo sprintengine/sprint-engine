@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Is this machine, and this project, ready to work on a SprintEngine Studio
-// extension? Run it before anything else:
+// Is this machine, and this project, ready to work on a BuildDog extension?
+// Run it before anything else:
 //
 //   node scripts/check-toolchain.mjs [--project <dir>]
 //

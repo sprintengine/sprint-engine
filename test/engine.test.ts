@@ -399,3 +399,12 @@ test('one task that cannot be saved does not keep the others from hearing a merg
   assert.deepEqual(failed.map((task) => task.id), ['t1'])
   assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
 })
+
+test('adding a feature always makes a new one, even with a name that looks like an id', async () => {
+  const { engine } = setup()
+  const first = await engine.addFeature(ROOT, 'Search', '')
+  const second = await engine.addFeature(ROOT, first.id, 'A feature named like an id.')
+  assert.notEqual(second.id, first.id)
+  assert.equal(second.name, first.id)
+  assert.equal(second.body, 'A feature named like an id.')
+})

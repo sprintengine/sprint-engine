@@ -155,13 +155,16 @@ export function createEngine(deps: EngineDeps) {
     work: (store: BoardStore, index: BoardIndex, commits: Commit[]) => Promise<T>,
   ): Promise<T> => {
     const commits: Commit[] = []
-    const result = await lock(root, async () => {
-      const store = storeFor(root)
-      const index = await store.readIndex()
-      return work(store, index, commits)
-    })
-    report(commits)
-    return result
+    try {
+      return await lock(root, async () => {
+        const store = storeFor(root)
+        const index = await store.readIndex()
+        return work(store, index, commits)
+      })
+    } finally {
+      // A change that failed part way may still have saved some tasks.
+      report(commits)
+    }
   }
 
   // Whether the index's row for a task says what the task's own record says.
@@ -229,6 +232,11 @@ export function createEngine(deps: EngineDeps) {
     if (byId) return byId.id
     const byName = index.features.find((feature) => feature.name.toLowerCase() === wanted.toLowerCase())
     if (byName) return byName.id
+    return (await createFeature(store, index, wanted, '')).id
+  }
+
+  // Makes a feature with this name, whatever the name looks like.
+  const createFeature = async (store: BoardStore, index: BoardIndex, wanted: string, body: string): Promise<Feature> => {
     if (wanted.length === 0 || wanted.length > LIMITS.featureName) {
       throw new OpError('invalid', `A feature name has 1 to ${LIMITS.featureName} characters.`)
     }
@@ -237,7 +245,7 @@ export function createEngine(deps: EngineDeps) {
     const feature: Feature = {
       id: `f${number}`,
       name: wanted,
-      body: '',
+      body,
       archived: false,
       createdAt: now,
       updatedAt: now,
@@ -245,7 +253,7 @@ export function createEngine(deps: EngineDeps) {
     index.nextFeature = number + 1
     await store.writeFeature(feature)
     index.features.push({ id: feature.id, name: feature.name, archived: false })
-    return feature.id
+    return feature
   }
 
   // An anonymous caller may list, read and add to Triage, and nothing more.
@@ -679,10 +687,14 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    /** Records, or clears with null, that a task waits on a plan limit. */
-    async setLimitWait(root: string, id: string, wait: Task['limitWait'] | null) {
+    /**
+     * Records, or clears with null, that a task waits on a plan limit, while
+     * the task is still in the lane that the launcher saw it in.
+     */
+    async setLimitWait(root: string, id: string, wait: Task['limitWait'] | null, lane: Lane) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        if (task.lane !== lane) return task
         const same = JSON.stringify(task.limitWait ?? null) === JSON.stringify(wait)
         if (same) return task
         const before = structuredClone(task)
@@ -743,13 +755,10 @@ export function createEngine(deps: EngineDeps) {
         if (index.features.some((feature) => feature.name.toLowerCase() === name.trim().toLowerCase())) {
           throw new OpError('conflict', `There is already a feature named ${name.trim()}.`)
         }
-        const id = await featureFor(store, index, name)
+        // Always a new feature: a name that looks like an id, such as "f1",
+        // is still a name.
+        const feature = await createFeature(store, index, name.trim(), body)
         await store.writeIndex(index)
-        const feature = (await store.readFeature(id)) as Feature
-        if (body) {
-          feature.body = body
-          await store.writeFeature(feature)
-        }
         return feature
       })
     },

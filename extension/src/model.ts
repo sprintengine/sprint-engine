@@ -271,10 +271,6 @@ export function ordersTooClose(orders: readonly number[]): boolean {
   return false
 }
 
-export function sameHolder(holder: Holder | TaskRow['holder'] | undefined, agentId: string | undefined): boolean {
-  return holder !== undefined && agentId !== undefined && holder.agentId === agentId
-}
-
 /**
  * Who wrote a note, in words. An agent's entry always reads as an agent's,
  * whatever name its chat has, so that no chat can pass for the owner or for

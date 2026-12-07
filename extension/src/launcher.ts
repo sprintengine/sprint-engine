@@ -239,7 +239,7 @@ export function createLauncher(deps: LauncherDeps) {
       const state = limitOf(row.holder.cliId, row.holder.model)
       const wanted = state.known && state.limited ? waitFor(row.holder.cliId, row.holder.model, state, now) : null
       if (sameWait(row.limitWait, wanted)) continue
-      await engine.setLimitWait(root, row.id, wanted)
+      await engine.setLimitWait(root, row.id, wanted, 'in_progress')
     }
   }
 
@@ -299,7 +299,7 @@ export function createLauncher(deps: LauncherDeps) {
       const state = limitOf(cli, model)
       if (state.known && state.limited) {
         const wait = waitFor(cli, model, state, now)
-        if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(root, row.id, wait)
+        if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(root, row.id, wait, 'ready')
         continue
       }
       if (await launch(root, row, settings, index.homeWorkspaceId)) running += 1

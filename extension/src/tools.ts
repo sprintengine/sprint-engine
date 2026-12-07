@@ -92,7 +92,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'sprint_note',
     description:
-      "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log only grows, so keep each note short.",
+      "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short.",
     access: 'operate',
     inputSchema: {
       type: 'object',

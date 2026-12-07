@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { ModuleStorageService, WorkspaceContextService } from '@builddog/extension-sdk'
 
 import { OpError } from './errors'
+import { StoreError } from './store'
 
 const BOARDS_KEY = 'boards'
 
@@ -56,15 +57,21 @@ export function createBoards(
   workspaces: WorkspaceContextService | undefined,
   projectOf: (folder: string) => string = projectRootOf,
 ): Boards {
-  let known: Set<string> | null = null
+  // One read for every caller: two calls side by side must share one set, or
+  // the second one's write would drop the first one's board.
+  let known: Promise<Set<string>> | null = null
 
-  const load = async (): Promise<Set<string>> => {
-    if (known) return known
-    const result = await storage.get({ key: BOARDS_KEY })
-    const roots = result.ok && result.found && Array.isArray((result.value as { roots?: unknown })?.roots)
-      ? ((result.value as { roots: unknown[] }).roots.filter((root) => typeof root === 'string') as string[])
-      : []
-    known = new Set(roots)
+  const load = (): Promise<Set<string>> => {
+    known ??= (async () => {
+      const result = await storage.get({ key: BOARDS_KEY })
+      if (!result.ok) {
+        known = null
+        throw new StoreError(result.code, `The list of boards could not be read: ${result.message}`)
+      }
+      const value = result.found ? (result.value as { roots?: unknown }) : undefined
+      const roots = Array.isArray(value?.roots) ? value.roots.filter((root): root is string => typeof root === 'string') : []
+      return new Set(roots)
+    })()
     return known
   }
 
@@ -72,7 +79,12 @@ export function createBoards(
     const roots = await load()
     if (roots.has(root)) return
     roots.add(root)
-    await storage.set({ key: BOARDS_KEY, value: { roots: [...roots] } })
+    const saved = await storage.set({ key: BOARDS_KEY, value: { roots: [...roots] } })
+    if (!saved.ok) {
+      // Forget it again, so that the next call tries to save it once more.
+      roots.delete(root)
+      throw new StoreError(saved.code, `The board could not be remembered: ${saved.message}`)
+    }
   }
 
   const context = (): WorkspaceContextService => {

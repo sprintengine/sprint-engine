@@ -1,10 +1,14 @@
 // The board's records in the extension's module storage, per project.
 //
 // Each task is one key (`task.t12`) and each feature is one key
-// (`feature.f3`), so a value never comes near the 1 MB cap however long the
-// board grows. Beside them, `index` keeps a short row for every task (title,
-// lane, order, holder, links to pull requests), so listing the board reads one
-// key and never a body. `settings` holds the board's own settings.
+// (`feature.f3`), so the number of tasks does not make any one of them larger.
+// A task is kept under BuildDog's cap of 1 MB for one value by the caps on its
+// body, its links and its log (see LIMITS). Beside them, `index` keeps a short
+// row for every task that is not archived (title, lane, order, holder, links to
+// pull requests), so listing the board reads one key and never a body. The
+// index does grow with the board, and when it reaches the cap the board says
+// that it is full. Archived rows are kept in `archived`, and `settings` holds
+// the board's own settings.
 //
 // Workspace keys live in the project's store, which BuildDog keeps per project
 // whichever checkout asks, so a chat working in a worktree reaches the same
