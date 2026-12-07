@@ -13,7 +13,7 @@ import { FeatureList } from './board/features'
 import { BoardHeader } from './board/header'
 import { TaskBoard } from './board/lanes'
 import { heard, lanes, loadError, openIn, refresh, shownFeature, snapshot, workspace } from './board/state'
-import { heardDetail, readDetail } from './board/task-state'
+import { heardDetail, readArchived, readDetail } from './board/task-state'
 import { LANES } from './model'
 
 export function setup(ctx: PanelContext) {
@@ -21,8 +21,9 @@ export function setup(ctx: PanelContext) {
   ctx.subscriptions.push(worker.on('board.changed', heard))
   ctx.subscriptions.push(worker.on('board.changed', heardDetail))
   void refresh()
-  // A development reload keeps the drawer open, so its task is read again.
+  // A development reload keeps the drawer open, so what it shows is read again.
   void readDetail()
+  void readArchived()
 }
 
 export default function SprintBoard() {

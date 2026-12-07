@@ -22,6 +22,8 @@ import {
   IconButton,
   Input,
   Link,
+  List,
+  ListItem,
   Markdown,
   Menu,
   MenuItem,
@@ -50,13 +52,15 @@ import {
   REVIEW_MAX,
 } from './detail'
 import {
+  archived,
+  archiveOpen,
   archiveTask,
   askDelete,
   cancelEdit,
   chooseStart,
   chooseStartTime,
   closeDelete,
-  closeTask,
+  closeDrawer,
   confirmDelete,
   deleting,
   detail,
@@ -68,6 +72,7 @@ import {
   markDone,
   moveTask,
   openTask,
+  openTaskDrawer,
   readAt,
   reply,
   saveEdit,
@@ -79,7 +84,7 @@ import {
   writeReply,
 } from './task-state'
 import { agentSaving } from './state'
-import { CARD_LINE_MAX } from './view'
+import { ARCHIVED_SHOWN, CARD_LINE_MAX, cardTitle, hiddenArchivedWords } from './view'
 
 function LinkRow({ part }: { part: LinkPart }) {
   const mark =
@@ -316,21 +321,61 @@ function DetailBody({ id, view }: { id: string; view: BoardView }) {
   )
 }
 
-/** The title that the drawer shows: the task's, from its detail once read, else from its card. */
+/**
+ * The archived tasks, the most recently changed first. Pressing one opens it
+ * in the drawer, where its menu brings it back or deletes it for good, and
+ * each row has the same two actions as a context menu.
+ */
+function ArchiveList() {
+  const shown = read(archived)
+  if (!shown) return <Spinner label="Reading the archived tasks" />
+  if ('error' in shown) return <Text tone="danger">{shown.error}</Text>
+  if (shown.rows.length === 0) return <Text muted>Nothing is archived.</Text>
+  const rows = shown.rows.slice(0, ARCHIVED_SHOWN)
+  const hidden = shown.rows.length - rows.length
+  return (
+    <Stack gap="sm">
+      <List label="Archived tasks">
+        {rows.map((row) => {
+          const title = cardTitle(row)
+          return (
+            <ListItem key={row.id} title={title} onPress={() => openTaskDrawer(row.id)}>
+              <RelativeTime at={row.updatedAt} format="short" muted />
+              <Menu label="Actions for this task">
+                <MenuItem label="Bring back from the archive" onSelect={() => archiveTask(row.id, false)} />
+                <MenuItem label="Delete for good…" tone="danger" onSelect={() => askDelete(row.id, title)} />
+              </Menu>
+            </ListItem>
+          )
+        })}
+      </List>
+      {hidden > 0 ? <Text muted>{hiddenArchivedWords(hidden)}</Text> : null}
+    </Stack>
+  )
+}
+
+/** The title that the drawer shows: the task's, from its detail once read, else from its card; or the archive's. */
 function titleOf(id: string | null, view: BoardView): string {
-  if (!id) return 'Task'
+  if (!id) return 'Archived tasks'
   const shown = read(detail)
   if (shown?.id === id) return oneLine(shown.detail.task.title, DRAWER_TITLE_MAX) || id
-  const row: TaskRow | undefined = view.lanes.flatMap((lane) => lane.tasks).find((each) => each.id === id)
+  const archivedRows = read(archived)
+  const rows: TaskRow[] = [...view.lanes.flatMap((lane) => lane.tasks), ...(archivedRows && 'rows' in archivedRows ? archivedRows.rows : [])]
+  const row = rows.find((each) => each.id === id)
   return oneLine(row?.title ?? '', DRAWER_TITLE_MAX) || id
 }
 
+/**
+ * The one drawer of the panel: a task's detail, or the list of archived
+ * tasks. A task opened from the list closes back to it.
+ */
 export function TaskDrawer({ view }: { view: BoardView }) {
   const id = read(openTask)
+  const listing = read(archiveOpen)
   // Drawn while closed too, so that it can slide shut.
   return (
-    <Drawer title={titleOf(id, view)} open={id !== null} onClose={() => closeTask(id)}>
-      {id ? <DetailBody id={id} view={view} /> : null}
+    <Drawer title={titleOf(id, view)} open={id !== null || listing} onClose={() => closeDrawer(id)}>
+      {id ? <DetailBody id={id} view={view} /> : listing ? <ArchiveList /> : null}
     </Drawer>
   )
 }

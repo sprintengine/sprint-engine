@@ -1,5 +1,6 @@
-// The board's header: its name and project, the board's agent, and the switch
-// that lets agents pick up Ready tasks by themselves.
+// The board's header: its name and project, the board's agent, the switch
+// that lets agents pick up Ready tasks by themselves, and the button that
+// lists the archived tasks in the drawer.
 //
 // The board's agent is chosen with BuildDog's own agent picker. It is the CLI
 // and model that a task without its own runs on. The worker refuses pick-up
@@ -8,10 +9,11 @@
 // disabled. Its picker then stands on the first runtime that BuildDog offers,
 // which the board has not chosen, so a sentence beside it says what to do.
 
-import { AgentPicker, Heading, Row, Stack, Switch, Text, read } from '@builddog/extension-sdk/components'
+import { AgentPicker, Heading, IconButton, Row, Stack, Switch, Text, read } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from '../methods'
 import { agentSaving, pickUpRefusal, pickUpSaving, setBoardAgent, setPickUp } from './state'
+import { openArchive } from './task-state'
 
 /** The words beside the picker while the board has no agent. */
 export const NO_BOARD_AGENT = 'Choose the board’s agent so that agents can pick up tasks.'
@@ -46,6 +48,7 @@ export function BoardHeader({ view }: { view: BoardView }) {
           ) : (
             <Switch label={label} checked={false} disabled />
           )}
+          <IconButton icon="lifecycle-archived" label="Archived tasks" variant="ghost" onPress={openArchive} />
         </Row>
       </Row>
       {refusal ? <Text tone="warning">{refusal}</Text> : null}

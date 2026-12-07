@@ -73,6 +73,8 @@ type Rd<P, R> = { access: 'read'; params: Ws & P; result: R; errors: string }
 /** Every method a surface can call, with its params and its result. */
 export type SprintMethods = {
   'board.get': Rd<{ includeArchived?: boolean }, BoardView>
+  /** The rows of the archived tasks, the most recently changed first. */
+  'board.archived': Rd<object, TaskRow[]>
   'task.get': Rd<{ id: string }, Task>
   'task.detail': Rd<{ id: string }, TaskDetail>
   /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
@@ -181,6 +183,10 @@ export function createMethods(deps: MethodDeps) {
         limitClis: deps.limits.supported(),
       }
     }),
+
+    'board.archived': method<SprintMethods['board.archived']>('read', [], () => ({}), async (root) =>
+      (await engine.list(root, { includeArchived: true })).filter((row) => row.archived).sort((a, b) => b.updatedAt - a.updatedAt),
+    ),
 
     'task.get': method<SprintMethods['task.get']>('read', ['id'], (input) => ({ id: id(input) }), (root, params) =>
       engine.get(root, params.id),

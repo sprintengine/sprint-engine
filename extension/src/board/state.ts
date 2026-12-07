@@ -69,7 +69,14 @@ export function shownFeature(): string | null {
 export const isShown = (row: TaskRow, feature: string | null): boolean => feature === null || row.featureId === feature
 
 /** The worker's methods that read; the rest operate. */
-const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>(['board.get', 'task.get', 'task.detail', 'feature.list', 'settings.get'])
+const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>([
+  'board.get',
+  'board.archived',
+  'task.get',
+  'task.detail',
+  'feature.list',
+  'settings.get',
+])
 
 export async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
   if (!workspaceId) return { ok: false, code: 'invalid', message: 'Open this panel in a project to see its board.' }

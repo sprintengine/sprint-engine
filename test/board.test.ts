@@ -7,8 +7,9 @@ import { test } from 'node:test'
 import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
 import { moveCard } from '../extension/src/board/state'
-import { askDelete, closeDelete, closeTask, openTaskDrawer, writeReply } from '../extension/src/board/task-state'
+import { askDelete, closeDelete, closeDrawer, closeTask, openArchive, openTaskDrawer, writeReply } from '../extension/src/board/task-state'
 import {
+  ARCHIVED_SHOWN,
   type CardContext,
   DONE_SHOWN,
   FEATURE_NAME_MAX,
@@ -682,6 +683,34 @@ test('a full board with the largest drawer open still draws inside the catalogue
     closeTask(row.id)
     await view.unmount()
   }
+})
+
+test('a full board with the longest archive open in the drawer still draws inside the catalogue’s limits', async () => {
+  const big = bigBoard(400)
+  const template = big.lanes[0]?.tasks[0]
+  assert.ok(template)
+  const rows: TaskRow[] = Array.from({ length: 5000 }, (_, i) => ({ ...template, id: `t${10_000 + i}`, archived: true, updatedAt: Date.now() - i }))
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    results: {
+      'worker.read': (params: unknown) => {
+        const { method } = params as { method: string }
+        return { ok: true, result: method === 'board.archived' ? rows : big }
+      },
+    },
+  })
+  await view.settled()
+  openArchive()
+  await view.settled()
+  assert.equal(view.valueOf({ type: 'Drawer' }), true)
+  assert.deepEqual(view.errors, [])
+  const drawn = cost(view.tree())
+  assert.ok(drawn.nodes < 5000, `${drawn.nodes} nodes`)
+  assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
+  assert.ok(view.find({ type: 'Text', text: `${5000 - ARCHIVED_SHOWN} older archived tasks are not shown.` }))
+  closeDrawer(null)
+  await view.unmount()
 })
 
 test('the feature list keeps drawing the feature that the board shows, even past the features it draws', () => {

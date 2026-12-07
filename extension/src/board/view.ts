@@ -151,6 +151,21 @@ export function placeAmongAll(lanes: Lanes, id: string, lane: Lane, index: numbe
   return last ? others.indexOf(last) + 1 : others.length
 }
 
+// --- How many archived tasks the drawer lists ----------------------------------
+//
+// The archive can hold as many tasks as the board's index, and its list is
+// drawn in the drawer over the board, in place of a task's detail. A row
+// with its context menu costs about five nodes and 700 bytes, so the list
+// draws the most recently changed ones, with a sentence for the rest.
+
+/** The archived tasks that the drawer lists. */
+export const ARCHIVED_SHOWN = 100
+
+/** The sentence under the archive's list for the tasks that it does not draw. */
+export function hiddenArchivedWords(hidden: number): string {
+  return `${hidden} older archived ${hidden === 1 ? 'task is' : 'tasks are'} not shown.`
+}
+
 // --- How many features the list draws ----------------------------------------
 //
 // A feature's row costs about three nodes and, with the longest name in

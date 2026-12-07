@@ -9,10 +9,14 @@
 import { type AgentChoice, atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
 import type { StartInput, TaskDetail } from '../methods'
-import type { Lane } from '../model'
+import type { Lane, TaskRow } from '../model'
 import type { ChatTarget } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
+/** True while the drawer lists the archived tasks. A task opened from the list closes back to it. */
+export const archiveOpen = atom('board.archive', false)
+/** The archived tasks, as the worker last answered them, or the worker's refusal. */
+export const archived = atom<{ rows: TaskRow[] } | { error: string } | null>(null)
 /** The task that the drawer shows, by its id, or null while it is closed. Keyed, so a development reload keeps it open. */
 export const openTask = atom<string | null>('board.open', null)
 /** The task that the drawer shows, as the worker last answered it. */
@@ -79,9 +83,40 @@ export function closeTask(id: string | null): void {
   update(openTask, (now) => (now === id ? null : now))
 }
 
-/** The worker's push: the task that the drawer shows may have changed. */
+/** The worker's push: the task that the drawer shows, or the archive, may have changed. */
 export function heardDetail(payload: unknown): void {
-  if (read(openTask) && isMine(payload)) void readDetail()
+  if (!isMine(payload)) return
+  if (read(openTask)) void readDetail()
+  if (read(archiveOpen)) void readArchived()
+}
+
+let archiveStarted = 0
+let archiveDrawn = 0
+
+/** Reads the archived tasks for the drawer's list. */
+export async function readArchived(): Promise<void> {
+  if (!read(archiveOpen)) return
+  const number = ++archiveStarted
+  const answer = await call('board.archived', {})
+  if (number <= archiveDrawn) return
+  archiveDrawn = number
+  set(archived, answer.ok ? { rows: answer.result } : { error: answer.message })
+}
+
+/** Opens the drawer on the list of archived tasks. */
+export function openArchive(): void {
+  set(archiveOpen, true)
+  void readArchived()
+}
+
+/**
+ * The drawer's close: a task opened from the archive closes back to the
+ * list, and the list closes the drawer. Each close is applied to the drawer as
+ * it is now, so a late close does not close what the person opened since.
+ */
+export function closeDrawer(task: string | null): void {
+  if (task !== null) closeTask(task)
+  else set(archiveOpen, false)
 }
 
 /** Brings a chat forward in BuildDog's window. */
