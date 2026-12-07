@@ -236,3 +236,20 @@ test('an add’s token reaches the task’s row, and lasts until the task next c
   const refused = await fake.methods.operate('task.add', { ...ws, title: 'B', token: 'not a token' })
   assert.equal(!refused.ok && refused.code, 'invalid_params')
 })
+
+test('a panel reading the board does not keep the other panels from hearing that a chat stopped', async () => {
+  const { fake, engine, owner, settled, chats } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  const chat = chats()[0]
+  assert.ok(chat)
+  const pushes = () => fake.emitted.filter((event) => event.topic === 'board.changed').length
+  const before = pushes()
+  fake.services.conversations.setStatus({ workspaceId: chat.summary.workspaceId, agentId: chat.summary.agentId }, 'ready')
+  // One panel reads the board before the worker gets to the change.
+  const read = (await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }
+  assert.deepEqual(read.result.working, [])
+  await settled()
+  assert.equal(pushes(), before + 1)
+})

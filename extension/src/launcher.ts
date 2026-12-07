@@ -523,8 +523,9 @@ export function createLauncher(deps: LauncherDeps) {
      */
     async activity(root: string): Promise<{ running: number; working: string[] }> {
       const [index, status] = await Promise.all([engine.readIndex(root), statuses()])
+      // Only the push advances what the board's surfaces were last told: a
+      // read by one panel must not keep the others from hearing a change.
       const working = workingOf(index, status)
-      toldWorking.set(root, working.join(' '))
       return { running: await countRunning(index, status), working }
     },
 
