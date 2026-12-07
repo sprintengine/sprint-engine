@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { getConversationService } from '@builddog/extension-sdk'
+
 import { asChat, ROOT, reopen, setup, textOf } from './harness'
 
 test('with pick-up off, a Ready task waits for an agent to take it', async () => {
@@ -220,6 +222,28 @@ test('a start time that passed while the app was closed starts when the app open
   next.worker.launcher.tick()
   await next.settled()
   assert.equal(next.chats().length, 1)
+})
+
+test('a launch that a restart cut short is finished with its own command id, and starts no second chat', async () => {
+  const first = await setup()
+  await first.engine.add(ROOT, { title: 'A', lane: 'ready' }, first.owner)
+  await first.engine.setStart(ROOT, 't1', { kind: 'at', at: first.now() + 1000 })
+  first.advance(1000)
+  // The board reserved the task and asked for its chat, then the app quit
+  // before it could record the chat as the holder.
+  assert.ok(await first.engine.markLaunching(ROOT, 't1', 'cmd-1'))
+  const next = await reopen(first, 3_600_000, {
+    before: async (fake) => {
+      const created = await getConversationService(fake.host).create({ workspaceId: 'ws-app', prompt: 'Take t1.', commandId: 'cmd-1', worktree: { name: 'sprint-t1' } })
+      assert.ok(created.ok)
+    },
+  })
+  await next.settled()
+  assert.equal(next.chats().length, 1, 'the chat of the first attempt, and no other')
+  const task = await next.engine.get(ROOT, 't1')
+  assert.equal(task.lane, 'in_progress')
+  assert.equal(task.holder?.agentId, next.chats()[0]?.summary.agentId)
+  assert.equal(task.launch, undefined)
 })
 
 test('a start time needs no CLI of its own: the board’s default applies, or BuildDog’s', async () => {

@@ -175,7 +175,7 @@ export function createLauncher(deps: LauncherDeps) {
 
   // A chat counts while it works: one that holds a task, and one that the
   // owner took a task away from until its stop is confirmed.
-  const countRunning = async (index: BoardIndex, now: number, known?: Map<string, ModuleConversationStatus | 'absent'>): Promise<number> => {
+  const countRunning = async (index: BoardIndex, known?: Map<string, ModuleConversationStatus | 'absent'>): Promise<number> => {
     const status = known ?? (await statuses())
     const working = new Set<string>()
     const isWorking = (agentId: string) => WORKING.has(status.get(agentId) ?? 'absent')
@@ -183,7 +183,7 @@ export function createLauncher(deps: LauncherDeps) {
       if (row.holder?.ownChat && isWorking(row.holder.agentId)) working.add(row.holder.agentId)
       for (const chat of row.stopping ?? []) if (isWorking(chat.agentId)) working.add(chat.agentId)
     }
-    const launching = index.rows.filter((row) => row.lane === 'ready' && launchIsActive(row, now)).length
+    const launching = index.rows.filter((row) => row.lane === 'ready' && launchIsActive(row)).length
     return working.size + launching
   }
 
@@ -193,7 +193,7 @@ export function createLauncher(deps: LauncherDeps) {
   const startable = (index: BoardIndex, settings: BoardSettings, now: number): TaskRow[] =>
     index.rows
       .filter((row) => row.lane === 'ready' && !row.archived && !row.holder)
-      .filter((row) => !launchIsActive(row, now) && !row.launch?.failed)
+      .filter((row) => !launchIsActive(row) && !row.launch?.failed)
       .filter((row) => startIsDue(row.start, now))
       // A start rule is the owner's explicit wish for that task, so it holds
       // even when the board does not pick up Ready tasks by itself.
@@ -269,10 +269,13 @@ export function createLauncher(deps: LauncherDeps) {
     const [settings, index] = await Promise.all([engine.settings(root), engine.readIndex(root)])
     const status = await statuses()
     await settleStopping(root, index, status)
+    for (const row of index.rows) {
+      if (row.lane === 'ready' && !row.holder && !row.archived && launchIsActive(row)) await resume(root, row, settings, index.homeWorkspaceId)
+    }
     await refreshWorkingHolds(root, index, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
-    let running = await countRunning(index, now, status)
+    let running = await countRunning(index, status)
     for (const row of candidates) {
       if (running >= settings.maxAgents) break
       // A task held by a limit waits for the reset and the margin after it.
@@ -301,10 +304,42 @@ export function createLauncher(deps: LauncherDeps) {
     const commandId = `sprint-${boardKey(root)}-${row.id}-${randomUUID()}`
     const task = await engine.markLaunching(root, row.id, commandId)
     if (!task) return false
+    await track(root, task.id, startChat(root, task, settings, workspaceId, commandId))
+    return true
+  }
+
+  /**
+   * Finishes a launch that a restart cut short. BuildDog answers a reused
+   * command id with the first attempt's result, so calling create again with
+   * the stored id either finds the chat that the first attempt started or
+   * starts it now, and never starts a second one.
+   */
+  const resume = async (root: string, row: TaskRow, settings: BoardSettings, home: string | undefined): Promise<void> => {
+    if (!chats || !row.launch || pending.has(`${root}\n${row.id}`)) return
+    const workspaceId = await boards.workspaceFor(root, home)
+    if (!workspaceId) return
+    const task = await engine.get(root, row.id)
+    if (!task.launch || task.launch.failed || task.launch.commandId !== row.launch.commandId) return
+    await track(root, task.id, startChat(root, task, settings, workspaceId, task.launch.commandId))
+  }
+
+  const track = async (root: string, id: string, work: Promise<void>): Promise<void> => {
+    const key = `${root}\n${id}`
+    pending.set(key, work)
+    try {
+      await work
+    } finally {
+      pending.delete(key)
+    }
+  }
+
+  const startChat = async (root: string, task: Task, settings: BoardSettings, workspaceId: string, commandId: string): Promise<void> => {
+    if (!chats) return
     const cli = task.cli ?? settings.cli
     const model = task.model ?? settings.model
-    const work = (async () => {
-      const result = await chats.create({
+    let result: Awaited<ReturnType<ModuleConversationService['create']>>
+    try {
+      result = await chats.create({
         workspaceId,
         prompt: takePrompt(task),
         name: chatName(task),
@@ -313,31 +348,25 @@ export function createLauncher(deps: LauncherDeps) {
         ...(cli ? { cli } : {}),
         ...(model ? { model } : {}),
       })
-      if (!result.ok) {
-        await engine.launchFailed(root, task.id, commandId, result.message)
-        return
-      }
-      const conversation = result.conversation
-      const holder: Holder = {
-        workspaceId: conversation.workspaceId,
-        agentId: conversation.agentId,
-        cliId: conversation.cli,
-        ...(conversation.modelId ? { model: conversation.modelId } : {}),
-        ownChat: true,
-        since: deps.now(),
-      }
-      const assigned = await engine.assignLaunched(root, task.id, holder, commandId)
-      // The task moved while the chat was starting: the chat has nothing to do.
-      if (!assigned) await chats.stop({ workspaceId: conversation.workspaceId, agentId: conversation.agentId })
-    })()
-    const key = `${root}\n${task.id}`
-    pending.set(key, work)
-    try {
-      await work
-    } finally {
-      pending.delete(key)
+    } catch (error) {
+      result = { ok: false, code: 'conversation_start_failed', message: error instanceof Error ? error.message : String(error) }
     }
-    return true
+    if (!result.ok) {
+      await engine.launchFailed(root, task.id, commandId, result.message)
+      return
+    }
+    const conversation = result.conversation
+    const holder: Holder = {
+      workspaceId: conversation.workspaceId,
+      agentId: conversation.agentId,
+      cliId: conversation.cli,
+      ...(conversation.modelId ? { model: conversation.modelId } : {}),
+      ownChat: true,
+      since: deps.now(),
+    }
+    const assigned = await engine.assignLaunched(root, task.id, holder, commandId)
+    // The task moved while the chat was starting: the chat has nothing to do.
+    if (!assigned) await chats.stop({ workspaceId: conversation.workspaceId, agentId: conversation.agentId })
   }
 
   return {
@@ -420,7 +449,7 @@ export function createLauncher(deps: LauncherDeps) {
 
     /** How many of the board's chats are working now. */
     async running(root: string): Promise<number> {
-      return countRunning(await engine.readIndex(root), deps.now())
+      return countRunning(await engine.readIndex(root))
     },
 
     /**

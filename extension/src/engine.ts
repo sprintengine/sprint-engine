@@ -18,7 +18,6 @@ import {
   type Holder,
   LANE_TITLES,
   type Lane,
-  LAUNCH_GRACE_MS,
   LIMITS,
   type Link,
   type LinkKind,
@@ -122,9 +121,14 @@ export function startIsDue(start: StartRule | undefined, now: number): boolean {
   return start.after <= now
 }
 
-/** Whether a chat the engine started for a task may still be on its way to take it. */
-export function launchIsActive(row: Pick<TaskRow, 'launch'>, now: number): boolean {
-  return row.launch !== undefined && row.launch.failed === undefined && now - row.launch.at < LAUNCH_GRACE_MS
+/**
+ * Whether a chat that the board started for a task is still on its way. A
+ * launch ends when its chat is recorded as the holder, when it fails, or when
+ * the task leaves Ready. One that a restart cut short is resumed with its own
+ * command id, so it never runs out on a timer.
+ */
+export function launchIsActive(row: Pick<TaskRow, 'launch'>): boolean {
+  return row.launch !== undefined && row.launch.failed === undefined
 }
 
 export type Engine = ReturnType<typeof createEngine>
@@ -458,7 +462,7 @@ export function createEngine(deps: EngineDeps) {
           if (!startIsDue(task.start, now)) throw new OpError('conflict', notDueYet(task))
         } else {
           const free = (row: TaskRow | Task) =>
-            row.lane === 'ready' && !row.archived && !row.holder && startIsDue(row.start, now) && !launchIsActive(row, now)
+            row.lane === 'ready' && !row.archived && !row.holder && startIsDue(row.start, now) && !launchIsActive(row)
           const candidates = index.rows.filter(free).sort((a, b) => a.order - b.order)
           let found: Task | undefined
           // The row may be behind its task: decide on the task's own record.
@@ -503,7 +507,7 @@ export function createEngine(deps: EngineDeps) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const now = deps.now()
-        if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task, now)) return null
+        if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task)) return null
         if (task.launch?.failed) return null
         // The owner may have postponed the task, or turned pick-up off, while
         // the launcher was deciding: decide again under the lock.

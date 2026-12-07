@@ -183,8 +183,6 @@ export const LIMITS = {
   taskBytes: 900_000,
 } as const
 
-/** How long a chat the engine started may take to be recorded before the task counts as free again. */
-export const LAUNCH_GRACE_MS = 10 * 60_000
 
 export function emptyIndex(): BoardIndex {
   return { version: 1, nextTask: 1, nextFeature: 1, rows: [], features: [] }
