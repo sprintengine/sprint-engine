@@ -225,3 +225,14 @@ test('a chat that stops or resumes work without changing its task still tells th
   await settled()
   assert.equal(pushes(), before + 2, 'the chat resumed')
 })
+
+test('an add’s token reaches the task’s row, and lasts until the task next changes', async () => {
+  const { fake } = await setup()
+  const row = async () => ((await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }).result.lanes[0]?.tasks[0]
+  assert.ok((await fake.methods.operate('task.add', { ...ws, title: 'A', token: 'k3x9-1' })).ok)
+  assert.equal((await row())?.addToken, 'k3x9-1')
+  await fake.methods.operate('task.note', { ...ws, id: 't1', text: 'Later.' })
+  assert.equal((await row())?.addToken, undefined)
+  const refused = await fake.methods.operate('task.add', { ...ws, title: 'B', token: 'not a token' })
+  assert.equal(!refused.ok && refused.code, 'invalid_params')
+})

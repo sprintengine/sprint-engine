@@ -164,6 +164,54 @@ test('a task typed in Triage’s foot is drawn at once and saved by the worker',
   await view.unmount()
 })
 
+test('a quick add draws one card when the board is read before the add answers, even for two adds with one title', async () => {
+  const board = await setup()
+  let view: MountedPanel | null = null
+  const seen: string[][] = []
+  view = await mountPanel(panel, {
+    manifest,
+    main: board.fake,
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    results: {
+      'worker.operate': async (params: unknown) => {
+        const { method, params: inner } = params as { method: string; params: unknown }
+        // The worker saves the task and pushes board.changed; the panel reads the
+        // board before the add's answer reaches it.
+        const answer = await board.fake.methods.operate(method, inner)
+        if (method === 'task.add' && view) {
+          await new Promise((resolve) => setTimeout(resolve, 30))
+          seen.push(cardsIn(view, 'triage'))
+        }
+        return answer
+      },
+    },
+  })
+  await view.type({ label: 'Add a task to Triage' }, 'Same', { submit: true })
+  await view.type({ label: 'Add a task to Triage' }, 'Same', { submit: true })
+  await view.settled()
+  // While each add waited for its answer, its task showed once. Before the
+  // fix, the read's row and the pending card both showed.
+  assert.deepEqual(seen, [['Same'], ['Same', 'Same']])
+  assert.equal((await board.engine.list(ROOT)).length, 2)
+  assert.deepEqual(nodes(view.tree(), 'BoardCard').map((card) => card.props.id), ['t1', 't2'])
+  assert.equal(view.find({ type: 'ListItem', label: 'Everything' })?.props.description, '0 of 2')
+  await view.unmount()
+})
+
+test('a pending add with the same title as a saved task is still drawn until its own task arrives', async () => {
+  const { drawnLanes } = await import('../extension/src/board/view')
+  const view = sampleBoard(NOW)
+  const triage = view.lanes[0]
+  assert.ok(triage)
+  triage.tasks.push({ ...rowOf('t3'), id: 't20', title: 'Same', addToken: 'run-1' })
+  const lanes = drawnLanes(view, [], [
+    { id: 'adding-run-1', token: 'run-1', title: 'Same' },
+    { id: 'adding-run-2', token: 'run-2', title: 'Same' },
+  ])
+  assert.deepEqual(lanes.triage.filter((row) => row.title === 'Same').map((row) => row.id), ['t20', 'adding-run-2'])
+})
+
 test('choosing a feature shows only its tasks, and adds and moves keep to it', async () => {
   const { engine, owner, view } = await open()
   await engine.add(ROOT, { title: 'Search one', feature: 'Search' }, owner)

@@ -13,7 +13,7 @@ import type { BoardMove } from '@builddog/extension-sdk/components'
 
 import type { BoardView, SprintMethods } from '../methods'
 import { LANES, type Lane, type TaskRow } from '../model'
-import { drawnLanes, type Lanes, type PendingAdd, type PendingMove, placeAmongAll } from './view'
+import { addIsIn, drawnLanes, type Lanes, type PendingAdd, type PendingMove, placeAmongAll } from './view'
 
 type Answer<R> = { ok: true; result: R } | { ok: false; code: string; message: string }
 type Params<M extends keyof SprintMethods> = Omit<SprintMethods[M]['params'], 'workspaceId'>
@@ -96,7 +96,8 @@ export async function refresh(): Promise<void> {
   // A read that started after the worker answered a move shows that move.
   const unseen = <T extends { settledAt?: number }>(list: T[]) => list.filter((each) => each.settledAt === undefined || number <= each.settledAt)
   update(pendingMoves, unseen)
-  update(pendingAdds, unseen)
+  // An add is done with once the board holds its task, found by identity rather than by title.
+  update(pendingAdds, (list) => unseen(list).filter((add) => !addIsIn(answer.result, add)))
 }
 
 /** The worker's push: the board changed. A push for another project's board is not for this panel. */
@@ -149,18 +150,22 @@ function send(move: PendingMove): void {
 // --- Adding --------------------------------------------------------------------
 
 let addSeq = 0
+/** Makes this run's add tokens differ from another run's, and from another window's. */
+const runId = Math.random().toString(36).slice(2, 10)
 
 /** The quick-add field in Triage: the task is drawn at once, with the feature that the board shows. */
 export function addTask(title: string): void {
   const text = title.trim()
   if (!text) return
   const feature = shownFeature()
-  const add: PendingAdd = { id: `adding-${++addSeq}`, title: text, ...(feature ? { featureId: feature } : {}) }
+  const token = `${runId}-${++addSeq}`
+  const add: PendingAdd = { id: `adding-${token}`, token, title: text, ...(feature ? { featureId: feature } : {}) }
   update(pendingAdds, (old) => [...old, add])
   set(taskDraft, '')
-  void call('task.add', { title: text, ...(feature ? { feature } : {}) }).then((answer) => {
+  void call('task.add', { title: text, token, ...(feature ? { feature } : {}) }).then((answer) => {
     if (answer.ok) {
-      update(pendingAdds, (list) => list.map((each) => (each.id === add.id ? { ...each, settledAt: started } : each)))
+      const taskId = answer.result.id
+      update(pendingAdds, (list) => list.map((each) => (each.id === add.id ? { ...each, taskId, settledAt: started } : each)))
     } else {
       update(pendingAdds, (list) => list.filter((each) => each.id !== add.id))
       if (!read(taskDraft)) set(taskDraft, text)

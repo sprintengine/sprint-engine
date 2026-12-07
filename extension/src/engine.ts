@@ -73,6 +73,8 @@ export type AddInput = {
   links?: Array<{ kind: LinkKind; url: string; title?: string }>
   cli?: string
   model?: string
+  /** The owner's surface names the add, so it can tell the saved task from the card it drew meanwhile. */
+  token?: string
 }
 
 export type EditInput = { title?: string; body?: string; feature?: string | null }
@@ -238,6 +240,9 @@ export function createEngine(deps: EngineDeps) {
   }
 
   const save = async (store: BoardStore, index: BoardIndex, commits: Commit[], before: Task | null, after: Task) => {
+    // The add's token only has to last until the surface that added the task
+    // reads the board once, so the next change lets it go.
+    if (before) delete after.addToken
     trimLog(after)
     after.updatedAt = deps.now()
     await store.saveTask(index, after)
@@ -437,6 +442,7 @@ export function createEngine(deps: EngineDeps) {
         if (input.feature) task.featureId = await featureFor(store, index, input.feature)
         if (input.cli) task.cli = input.cli
         if (input.model) task.model = input.model
+        if (input.token && actor.kind === 'owner') task.addToken = input.token
         if (lane === 'in_progress' && actor.kind === 'agent') task.holder = holderFor(actor.caller, info)
         note(task, whoOf(actor), `Added to ${LANE_TITLES[lane]}.`)
         try {

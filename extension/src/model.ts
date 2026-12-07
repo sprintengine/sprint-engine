@@ -118,6 +118,8 @@ export type Task = {
   updatedAt: number
   /** When the task entered the lane it is in. Tasks saved before this field have none. */
   laneSince?: number
+  /** The token of the owner's add that made the task, until the task next changes. */
+  addToken?: string
 }
 
 export type Feature = {
@@ -153,6 +155,7 @@ export type TaskRow = {
   /** The pull requests whose merge BuildDog reported, as `pullRequests` spells them. */
   merged?: string[]
   laneSince?: number
+  addToken?: string
   updatedAt: number
 }
 
@@ -257,6 +260,7 @@ export function rowOf(task: Task): TaskRow {
   if (task.links.some((link) => link.kind === 'mockup')) row.mockup = true
   if (task.merged?.length) row.merged = task.merged
   if (task.laneSince !== undefined) row.laneSince = task.laneSince
+  if (task.addToken) row.addToken = task.addToken
   return row
 }
 

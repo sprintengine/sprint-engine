@@ -44,7 +44,8 @@ type Rd<P, R> = { access: 'read'; params: Ws & P; result: R; errors: string }
 export type SprintMethods = {
   'board.get': Rd<{ includeArchived?: boolean }, BoardView>
   'task.get': Rd<{ id: string }, Task>
-  'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string }, Task>
+  /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
+  'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
   'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
@@ -149,7 +150,7 @@ export function createMethods(deps: MethodDeps) {
       engine.get(root, params.id),
     ),
 
-    'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model'], (input) => {
+    'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model', 'token'], (input) => {
       const result: Omit<SprintMethods['task.add']['params'], 'workspaceId'> = {
         title: read.text(input, 'title', { max: LIMITS.title, required: true, oneLine: true }) as string,
       }
@@ -163,6 +164,12 @@ export function createMethods(deps: MethodDeps) {
       if (lane) result.lane = lane
       if (cli) result.cli = cli
       if (model) result.model = model
+      if (input.token !== undefined) {
+        if (typeof input.token !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(input.token)) {
+          throw new read.InputError('"token" must be 1 to 40 letters, digits, "_" or "-".')
+        }
+        result.token = input.token
+      }
       return result
     }, (root, params) => {
       const { workspaceId: _ws, ...input } = params

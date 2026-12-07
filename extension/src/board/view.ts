@@ -31,9 +31,18 @@ export type PendingMove = {
 export type PendingAdd = {
   /** The card's id until the worker gives the task one. It can never look like a task id. */
   id: string
+  /** Names the add in `task.add`; the saved task's row carries it until the task next changes. */
+  token: string
   title: string
   featureId?: string
+  /** The id that the worker gave the task, once it answered. */
+  taskId?: string
   settledAt?: number
+}
+
+/** Whether the worker's board already holds the task that an add made: by its token, or by the id that the worker answered. */
+export function addIsIn(view: BoardView, add: PendingAdd): boolean {
+  return view.lanes.some((lane) => lane.tasks.some((row) => row.addToken === add.token || (add.taskId !== undefined && row.id === add.taskId)))
 }
 
 export type Lanes = Record<Lane, TaskRow[]>
@@ -45,6 +54,9 @@ export function drawnLanes(view: BoardView, moves: readonly PendingMove[], adds:
   const lanes = Object.fromEntries(LANES.map((lane) => [lane, [] as TaskRow[]])) as Lanes
   for (const { lane, tasks } of view.lanes) if (isLane(lane)) lanes[lane] = [...tasks]
   for (const add of adds) {
+    // The worker pushes board.changed before it answers the add, so a read
+    // can hold the saved task while the add is still pending.
+    if (addIsIn(view, add)) continue
     lanes.triage.push({
       id: add.id,
       title: add.title,
