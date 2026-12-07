@@ -300,22 +300,44 @@ test('a feature typed under the list is added and shown', async () => {
   await view.unmount()
 })
 
-test('the switch turns pick-up on, and shows the worker’s refusal plainly when the board has no CLI', async () => {
+test('the switch turns pick-up on, and is off and disabled, saying why, while the board has no agent', async () => {
   const label = 'Agents pick up ready tasks, 3 at a time'
-  const refused = await open({ boardCli: null })
-  await refused.view.toggle({ label })
-  await refused.view.settled()
-  assert.equal(refused.view.valueOf({ label }), false)
-  assert.ok(refused.view.find({ type: 'Text', text: /Choose a default CLI for the board before it picks up Ready tasks/ }))
-  assert.equal((await refused.engine.settings(ROOT)).pickUpReady, false)
-  await refused.view.unmount()
+  const why = 'The board’s agent cannot be chosen yet, so agents do not pick up tasks by themselves.'
+  const bare = await open({ boardCli: null })
+  const off = bare.view.find({ type: 'Switch', label })
+  assert.equal(off?.props.checked, false)
+  assert.equal(off?.props.disabled, true)
+  assert.ok(bare.view.find({ type: 'Text', text: why }))
+  // No Select stands in for the agent picker.
+  assert.equal(bare.view.find({ type: 'Select' }), null)
+  await bare.view.unmount()
 
   const { engine, view } = await open()
+  assert.equal(view.find({ type: 'Text', text: why }), null)
+  assert.equal(view.find({ type: 'Switch', label })?.props.disabled, undefined)
   await view.toggle({ label })
   await view.settled()
   assert.equal(view.valueOf({ label }), true)
   assert.equal((await engine.settings(ROOT)).pickUpReady, true)
-  assert.equal(view.find({ type: 'Text', text: /Choose a default CLI/ }), null)
+  await view.unmount()
+})
+
+test('a refusal to change the switch is shown under it as the worker words it', async () => {
+  const board = await setup()
+  const refusal = 'The board could not save settings: the disk is full.'
+  const view = await mountPanel(panel, {
+    manifest,
+    main: board.fake,
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    results: { 'worker.operate': () => ({ ok: false, code: 'storage', message: refusal }) },
+  })
+  await view.settled()
+  const label = 'Agents pick up ready tasks, 3 at a time'
+  await view.toggle({ label })
+  await view.settled()
+  assert.equal(view.valueOf({ label }), false)
+  assert.ok(view.find({ type: 'Text', text: refusal }))
   await view.unmount()
 })
 

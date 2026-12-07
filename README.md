@@ -244,9 +244,11 @@ moves like the app's own boards in light and dark. Its source is
 `extension/src/panel.tsx`, with its parts in `extension/src/board/`.
 
 - The header has the board's name, the project, and the switch that lets
-  agents pick up Ready tasks, with how many may work at once. When the worker
-  refuses to turn it on, because the board has no default CLI, its reason is
-  shown under the switch.
+  agents pick up Ready tasks, with how many may work at once. The worker
+  turns pick-up on only for a board with a default CLI, and the board's agent
+  will be chosen with BuildDog's agent picker, which the catalogue does not
+  have yet. Until then, a board without a CLI shows the switch off and
+  disabled, with a sentence beside it that says why.
 - The features are listed beside the board. Everything comes first, then
   each feature with how many of its tasks are done and a bar of done, in
   review, in progress and the rest. Pressing a feature shows only its tasks,
