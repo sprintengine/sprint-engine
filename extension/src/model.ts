@@ -75,6 +75,45 @@ export type LimitWait = {
   since: number
 }
 
+/**
+ * A chat of the board's whose turn a plan limit stopped while it worked on a
+ * task, as the chat's own summary said it. The board tells the chat to carry
+ * on once the limit resets, at most once for each stop.
+ */
+export type LimitStop = {
+  agentId: string
+  cli: string
+  model?: string
+  /** When the limit stopped the chat's turn. It names the stop, so the same stop is never resumed twice. */
+  hitAt: number
+  /** When the limit lifts (epoch ms), as the chat's notice said it, or null when nothing said. */
+  resetsAt: number | null
+  /** A later reset to wait for, when another window still held the chat back at the first one. */
+  heldUntil?: number
+  /** The command id of the message to carry on, while it is on its way and BuildDog has not answered yet. */
+  sending?: string
+  /** True while the limit has reset and the resume waits for a free place among the number of agents at once. */
+  waitsForAgent?: true
+  /** When the message to carry on went, and when BuildDog answered it, which is when the chat's turn ended. */
+  sentAt?: number
+  answeredAt?: number
+  /**
+   * True for a stop that came within three minutes of the board's own message
+   * to carry on, which means that the limit had not really lifted. A later
+   * stop is an ordinary one. Such a stop is resumed only once a reading of the
+   * limits that is newer than the stop shows the limit lifted, so that a plan
+   * that still refuses turns does not get a message every few minutes.
+   */
+  afterResume?: true
+  /**
+   * What became of the stop: the board told the chat to carry on, the chat
+   * was stopped, it carried on without the board (the owner wrote to it, or
+   * BuildDog resumed it), or the message to carry on could not be sent.
+   * Absent while the board waits for the reset.
+   */
+  outcome?: 'resumed' | 'stopped' | 'carried_on' | 'failed'
+}
+
 /** The engine's record of a chat it started for a task that is still in Ready. */
 export type Launch = {
   at: number
@@ -100,6 +139,7 @@ export type Task = {
   model?: string
   review?: string
   limitWait?: LimitWait
+  limitStop?: LimitStop
   launch?: Launch
   /**
    * The pull requests whose merge has moved this task to Done. A merge moves
@@ -145,6 +185,7 @@ export type TaskRow = {
   model?: string
   review?: string
   limitWait?: LimitWait
+  limitStop?: LimitStop
   launch?: Launch
   stopping?: ChatRef[]
   pullRequests: string[]
@@ -253,6 +294,7 @@ export function rowOf(task: Task): TaskRow {
   if (task.model) row.model = task.model
   if (task.review) row.review = task.review
   if (task.limitWait) row.limitWait = task.limitWait
+  if (task.limitStop) row.limitStop = task.limitStop
   if (task.launch) row.launch = task.launch
   if (task.stopping?.length) row.stopping = task.stopping
   const latest = task.log.findLast((entry) => entry.written)

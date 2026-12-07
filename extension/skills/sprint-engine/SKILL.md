@@ -28,7 +28,8 @@ doing, so keep your own tasks on it up to date. The tools are cheap; use them.
   Keep each note to a few sentences. Do not narrate every step.
 - When you open a pull request, attach it straight away with `sprint_link`
   and `kind: "pull_request"`. The task moves to Done by itself when that pull
-  request merges, so never move a task to Done yourself.
+  request merges, so never move a task to Done yourself. Only a pull request
+  on GitHub does this.
 - Attach a mock-up you made, or another chat you relied on, with
   `sprint_link` as well.
 - When you notice work that is worth doing but is not yours now, add it with
@@ -46,6 +47,10 @@ its pull request is open.
 When the owner answers, their note comes back to your chat, or, if your chat
 was not started by the board, it is added to the task's log. When you come
 back to a task, call `sprint_get` and read the end of the log first.
+
+If a plan limit stopped your work and a message tells you that the limit has
+reset, carry on with the task from where you stopped. Call `sprint_get` first
+if you no longer have the task in front of you.
 
 ## What not to do
 

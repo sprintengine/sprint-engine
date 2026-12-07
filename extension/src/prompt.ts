@@ -1,5 +1,5 @@
-// What a chat the board starts is told, and what it is sent when the owner
-// sends its task back.
+// What a chat the board starts is told, what it is sent when the owner sends
+// its task back, and what it is sent when a plan limit that stopped it resets.
 //
 // The opening prompt does not carry the task's body. The agent reads it with
 // sprint_take, which also records that the chat holds the task, so the body
@@ -51,4 +51,14 @@ export function sendBackPrompt(task: Pick<Task, 'id'>, note: string): string {
 /** What a chat that holds another task is told when the owner takes one of its tasks away. */
 export function takenAwayPrompt(id: string): string {
   return `The owner took task ${id} away from this chat. Stop working on task ${id} now, and do not call any sprint tool for it again. Carry on with the other task that this chat holds.`
+}
+
+/** What a chat of the board's that a plan limit stopped is sent once the limit resets: one message that names every task it holds. */
+export function limitResumePrompt(ids: readonly string[]): string {
+  const [first] = ids
+  if (ids.length === 1 && first) {
+    return `The plan limit that stopped this chat has reset. Carry on with task ${first} from where you stopped. Call sprint_get with id "${first}" if you need the task again.`
+  }
+  const named = `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}`
+  return `The plan limit that stopped this chat has reset. Carry on with tasks ${named} from where you stopped. Call sprint_get with each task's id if you need a task again.`
 }

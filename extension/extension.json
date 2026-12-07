@@ -14,7 +14,9 @@
     "tools:contribute",
     "storage:own",
     "workspace:read",
-    "conversation:own"
+    "conversation:own",
+    "pull-requests:read",
+    "limits:read"
   ],
   "main": "src/main.ts",
   "background": true,

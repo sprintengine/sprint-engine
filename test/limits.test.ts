@@ -1,6 +1,7 @@
 // Tasks wait for a plan limit to reset: the automatic hold, the "when the
 // limit resets" start, a chat that meets its limit mid-task, and the number
-// of agents at once after a reset.
+// of agents at once after a reset. The limits come from the fake host's
+// usage limits service, through the worker's own source.
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -165,4 +166,112 @@ test('with no limit service, nothing waits', async () => {
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 1)
+})
+
+// --- The app's usage limits service ----------------------------------------------
+
+test('a reset time that passes lifts the limit by the clock, with no new reading from the app', async () => {
+  const { engine, owner, settled, chats, limits, now, advance, worker } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  const resetsAt = now() + HOUR
+  limits.set('claude-code', { limited: true, resetsAt })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  assert.equal(chats().length, 0)
+  advance(HOUR + RESET_MARGIN_MS)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 1)
+})
+
+test('a start that waits for the limit to reset waits for the soonest reset of the plan’s own windows', async () => {
+  const { fake, engine, now } = await setup()
+  await fake.methods.operate('settings.set', { ...ws, cli: 'claude-code' })
+  const session = now() + 2 * HOUR
+  fake.services.usageLimits.set({
+    cli: 'claude-code',
+    windows: [
+      { id: 'seven_day', status: 'allowed', resetsAt: now() + 72 * HOUR },
+      { id: 'five_hour', status: 'allowed', resetsAt: session },
+      // A window of one model holds back only that model's chats, so it does not count here.
+      { id: 'seven_day_opus', status: 'allowed', resetsAt: now() + HOUR, scope: 'model', model: 'opus' },
+    ],
+  })
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  const answer = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'reset', after: session + RESET_MARGIN_MS })
+})
+
+test('the board starts nothing until the app has answered its first reading of the limits', async () => {
+  let answer: (() => void) | null = null
+  const { engine, owner, settled, chats } = await setup({
+    before: async (host) => host.services.usageLimits.limit('claude-code', Date.UTC(2026, 11, 7, 12, 0)),
+    usageLimitsService: (service) => ({
+      ...service,
+      get: () =>
+        new Promise((resolve) => {
+          answer = () => void service.get().then(resolve)
+        }),
+    }),
+  })
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  // The worker is waiting for the reading; nothing has started.
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(chats().length, 0)
+  assert.ok(answer)
+  ;(answer as () => void)()
+  await settled()
+  assert.equal(chats().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitWait?.cli, 'claude-code')
+})
+
+test('without limits:read, nothing waits, and a start at the reset is refused with a sentence', async () => {
+  const { fake, engine, owner, settled, chats } = await setup({ withhold: ['limits:read'] })
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  fake.services.usageLimits.limit('claude-code', Date.UTC(2026, 11, 7, 12, 0))
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  assert.match(!refused.ok ? refused.message : '', /does not report a plan limit/)
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
+  await settled()
+  assert.equal(chats().length, 1)
+})
+
+test('a first reading of the limits that never comes holds nothing up for long, and the limits count as unknown', async () => {
+  const { engine, owner, settled, chats, logs } = await setup({
+    usageLimitsService: (service) => ({ ...service, get: () => new Promise(() => {}) }),
+    limitsReadyTimeout: 50,
+  })
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    settled(),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the queue waited for the first reading of the limits')), 1000)
+    }),
+  ])
+  clearTimeout(timer)
+  assert.equal(chats().length, 1)
+  assert.equal(logs.filter((message) => /plan limits/.test(message)).length, 1)
+})
+
+test('the worker builds only the sources that it was not handed, so no subscription is left open', async () => {
+  let subscriptions = 0
+  await setup({
+    services: {
+      'usage-limits.module-service': (registry) => ({
+        ...registry,
+        onChanged: (...args: unknown[]) => {
+          subscriptions += 1
+          return registry.onChanged?.(...args)
+        },
+      }),
+    },
+    // The test hands the worker its own limits source.
+    usageLimitsService: (service) => service,
+  })
+  assert.equal(subscriptions, 1)
 })

@@ -7,7 +7,6 @@ import { test } from 'node:test'
 
 import { getConversationService } from '@builddog/extension-sdk'
 
-import { fakeLimits } from './doubles'
 import { asChat, ROOT, reopen, setup, textOf } from './harness'
 
 test('with pick-up off, a Ready task waits for an agent to take it', async () => {
@@ -295,9 +294,8 @@ test('a stored reservation that is no longer eligible is dropped instead of repl
   first.worker.launcher.stop()
   await first.engine.setStart(ROOT, 't1', { kind: 'at', at: first.now() + 10 * 3_600_000 })
   await first.engine.setAgent(ROOT, 't2', 'codex', null)
-  const limits = fakeLimits()
-  limits.set('codex', { limited: true, resetsAt: first.now() + 3_600_000 })
-  const next = await reopen(first, 60_000, { limits })
+  const resetsAt = first.now() + 3_600_000
+  const next = await reopen(first, 60_000, { before: async (fake) => fake.services.usageLimits.limit('codex', resetsAt) })
   await next.settled()
   assert.equal(next.chats().length, 0)
   const postponed = await next.engine.get(ROOT, 't1')

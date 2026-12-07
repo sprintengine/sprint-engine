@@ -14,13 +14,17 @@ brief for an agent that works on the extension.
   it, within a limit of agents at once. Tasks can wait for a start time or
   for a plan limit to reset, and the same check starts both.
 - Sending a task back from review sends the owner's note to the chat.
-- A task moves to Done when its pull request merges.
+- A task moves to Done when its pull request merges, which BuildDog watches
+  for it within its limits for one extension.
+- A chat of the board's that a plan limit stopped is told to carry on once
+  the limit resets.
 
 ## What it needs from BuildDog
 
 - The worker tier, running in the background, with MCP tools and a skill.
-- `tools:contribute`, `storage:own`, `workspace:read` and `conversation:own`.
-  The README says why each one is needed.
+- `tools:contribute`, `storage:own`, `workspace:read`, `conversation:own`,
+  `pull-requests:read` and `limits:read`. The README says why each one is
+  needed.
 
 ## Out of scope
 
