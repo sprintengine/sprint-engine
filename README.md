@@ -57,6 +57,13 @@ Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.
 Every argument is checked. A call with a missing or wrong argument, or one the
 tool does not take, is answered with a sentence that says what to change.
 
+A chat that BuildDog started proves who it is with its launch token. Any
+other caller, such as an agent in a plain terminal, only claims its ids. Such
+a caller can list and read the board and add a task to Triage, but it cannot
+hold a task, add a note or a link, or ask for review. Its entries in a task's
+log say that BuildDog could not verify it. An agent's entries always read as
+an agent's, whatever its chat is called.
+
 ## Ready starts agents
 
 The board has a setting, off by default, that lets agents pick up Ready tasks.

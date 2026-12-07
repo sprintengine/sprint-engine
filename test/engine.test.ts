@@ -13,8 +13,8 @@ import { normaliseTaskId, orderAt } from '../extension/src/model'
 import { manifest } from './manifest'
 
 const ROOT = '/Users/dev/projects/app'
-const alice: Caller = { workspaceId: 'ws-a', agentId: 'agent-a', cliId: 'claude-code' }
-const bob: Caller = { workspaceId: 'ws-b', agentId: 'agent-b', cliId: 'codex' }
+const alice: Caller = { verified: true, workspaceId: 'ws-a', agentId: 'agent-a', cliId: 'claude-code' }
+const bob: Caller = { verified: true, workspaceId: 'ws-b', agentId: 'agent-b', cliId: 'codex' }
 
 function setup() {
   let clock = 1_000_000
@@ -85,7 +85,7 @@ test('an agent adds to Triage, or to In progress held by itself, but never to Re
   assert.equal(doing.holder?.agentId, 'agent-a')
   await rejectsWith(engine.add(ROOT, { title: 'Queue', lane: 'ready' }, { kind: 'agent', caller: alice }), 'not_allowed')
   await rejectsWith(
-    engine.add(ROOT, { title: 'Doing', lane: 'in_progress' }, { kind: 'agent', caller: { cliId: 'codex' } }),
+    engine.add(ROOT, { title: 'Doing', lane: 'in_progress' }, { kind: 'agent', caller: { verified: false, cliId: 'codex' } }),
     'not_allowed',
   )
 })
@@ -144,7 +144,7 @@ test('two agents taking one task at once: exactly one holds it', async () => {
 test('many agents taking the next task at once each get a different one', async () => {
   const { engine } = setup()
   for (const title of ['A', 'B', 'C']) await engine.add(ROOT, { title, lane: 'ready' }, { kind: 'owner' })
-  const callers = Array.from({ length: 5 }, (_, i) => ({ workspaceId: `ws-${i}`, agentId: `agent-${i}` }))
+  const callers = Array.from({ length: 5 }, (_, i) => ({ verified: true, workspaceId: `ws-${i}`, agentId: `agent-${i}` }))
   const results = await Promise.all(callers.map((caller) => engine.take(ROOT, undefined, caller, { ownChat: false })))
   const taken = results.filter((result) => result !== null).map((result) => result?.task.id)
   assert.deepEqual([...taken].sort(), ['t1', 't2', 't3'])

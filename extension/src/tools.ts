@@ -149,13 +149,19 @@ const ok = (text: string, structured?: Record<string, unknown>): McpToolResult =
 })
 const refuse = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true })
 
+// A chat that BuildDog started connects with its launch token, so its calls
+// arrive as a verified `studio-agent`. Anything else only claims its ids: its
+// workspace still picks the board, which any local caller could reach anyway,
+// but it holds no task and passes no holder check.
 function callerOf(context: McpConnectionContext | undefined): Caller {
   const metadata = context?.metadata
-  const caller: Caller = {}
+  const verified = metadata?.kind === 'studio-agent' && metadata.verified === true
+  const caller: Caller = { verified }
   if (metadata?.workspaceId) caller.workspaceId = metadata.workspaceId
-  if (metadata?.agentId) caller.agentId = metadata.agentId
-  if (metadata?.cliId) caller.cliId = metadata.cliId
-  if (metadata?.agentName) caller.name = metadata.agentName
+  if (!verified) return caller
+  if (metadata.agentId) caller.agentId = metadata.agentId
+  if (metadata.cliId) caller.cliId = metadata.cliId
+  if (metadata.agentName) caller.name = metadata.agentName
   return caller
 }
 

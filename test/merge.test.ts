@@ -21,7 +21,7 @@ test('linking a pull request asks the app to watch it', async () => {
 test('a merged pull request moves its task to Done and logs it', async () => {
   const { engine, owner, settled, pullRequests } = await setup()
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
-  await engine.take(ROOT, 't1', { workspaceId: 'ws-app', agentId: 'agent-x' }, { ownChat: false })
+  await engine.take(ROOT, 't1', { verified: true, workspaceId: 'ws-app', agentId: 'agent-x' }, { ownChat: false })
   await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
   await engine.add(ROOT, { title: 'Unrelated', lane: 'ready' }, owner)
 

@@ -35,13 +35,21 @@ import {
 import { type BoardStore, createBoardStore } from './store'
 import type { ModuleStorageService } from '@builddog/extension-sdk'
 
-/** The chat that called a tool, as the call's metadata names it. */
+/**
+ * The chat that called a tool, as the call's metadata names it. Only a call
+ * that BuildDog verified carries an identity: its agent, CLI and name. Any
+ * other caller is anonymous, and its workspace only picks the board.
+ */
 export type Caller = {
+  verified: boolean
   workspaceId?: string
   agentId?: string
   cliId?: string
   name?: string
 }
+
+const UNVERIFIED =
+  'BuildDog could not verify which chat made this call. Such a call can list and read the board and add a task to Triage, but nothing more.'
 
 export type Actor = { kind: 'owner' } | { kind: 'engine' } | { kind: 'agent'; caller: Caller }
 
@@ -80,6 +88,7 @@ export type EngineDeps = {
 
 export function whoOf(actor: Actor): Who {
   if (actor.kind !== 'agent') return { kind: actor.kind }
+  if (!actor.caller.verified) return { kind: 'agent', unverified: true }
   const { workspaceId, agentId, cliId, name } = actor.caller
   return {
     kind: 'agent',
@@ -208,11 +217,16 @@ export function createEngine(deps: EngineDeps) {
     return feature.id
   }
 
+  // An anonymous caller may list, read and add to Triage, and nothing more.
+  const mustBeVerified = (actor: Actor): void => {
+    if (actor.kind === 'agent' && !actor.caller.verified) throw new OpError('not_allowed', UNVERIFIED)
+  }
+
   const holderFor = (caller: Caller, info: { ownChat: boolean; model?: string }): Holder => {
-    if (!caller.workspaceId || !caller.agentId) {
+    if (!caller.verified || !caller.workspaceId || !caller.agentId) {
       throw new OpError(
         'not_allowed',
-        'Only a BuildDog chat can hold a task, because the task is linked to the chat that holds it. Call this from a chat in BuildDog.',
+        'Only a BuildDog chat that BuildDog verified can hold a task, because the task is linked to the chat that holds it. Call this from a chat in BuildDog.',
       )
     }
     return {
@@ -315,7 +329,9 @@ export function createEngine(deps: EngineDeps) {
     async add(root: string, input: AddInput, actor: Actor, info: { ownChat: boolean; model?: string } = { ownChat: false }) {
       return change(root, async (store, index, commits) => {
         const lane = input.lane ?? 'triage'
-        const allowed: readonly Lane[] = actor.kind === 'agent' ? ['triage', 'in_progress'] : ['triage', 'ready', 'in_progress']
+        const allowed: readonly Lane[] =
+          actor.kind !== 'agent' ? ['triage', 'ready', 'in_progress'] : actor.caller.verified ? ['triage', 'in_progress'] : ['triage']
+        if (actor.kind === 'agent' && !actor.caller.verified && lane !== 'triage') throw new OpError('not_allowed', UNVERIFIED)
         if (!allowed.includes(lane)) {
           throw new OpError(
             'not_allowed',
@@ -429,7 +445,7 @@ export function createEngine(deps: EngineDeps) {
         moveTo(index, task, 'in_progress')
         task.holder = holder
         delete task.start
-        note(task, { kind: 'agent', workspaceId: holder.workspaceId, agentId: holder.agentId, ...(holder.cliId ? { cliId: holder.cliId } : {}) }, 'Took the task.')
+        note(task, whoOf({ kind: 'agent', caller }), 'Took the task.')
         await save(store, index, commits, before, task)
         return { task, already: false }
       })
@@ -479,6 +495,7 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async note(root: string, id: string, text: string, actor: Actor) {
+      mustBeVerified(actor)
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
@@ -489,6 +506,7 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async link(root: string, id: string, link: { kind: LinkKind; url: string; title?: string }, actor: Actor) {
+      mustBeVerified(actor)
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
@@ -512,6 +530,7 @@ export function createEngine(deps: EngineDeps) {
 
     /** An agent asks the owner to look at a task, in one line. */
     async review(root: string, id: string, request: string, actor: Actor) {
+      mustBeVerified(actor)
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)

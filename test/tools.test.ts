@@ -108,13 +108,39 @@ test('sprint_take with no task Ready says so plainly', async () => {
   assert.match(textOf(result), /No task is Ready/)
 })
 
-test('a call that is not from a BuildDog chat cannot hold a task', async () => {
-  const { call } = setup([WORKSPACES[0] as (typeof WORKSPACES)[number]])
-  const external: McpConnectionMetadata = { kind: 'external-local' }
-  // With one project open, the call still finds its board…
-  assert.equal((await call('sprint_add', { title: 'Idea' }, external)).isError, undefined)
-  // …but holding a task needs a chat to link it to.
-  refused(await call('sprint_add', { title: 'Doing', lane: 'in_progress' }, external), /Only a BuildDog chat can hold a task/)
+test('a call that BuildDog did not verify may list, read and add to Triage, and nothing more', async () => {
+  const { call } = setup()
+  await call('sprint_add', { title: 'Mine', lane: 'in_progress' })
+  // A terminal agent can claim any chat's ids, and any name.
+  const claims: McpConnectionMetadata[] = [
+    { kind: 'external-local', workspaceId: 'ws-app', agentId: 'agent-a', agentName: 'the owner', verified: false },
+    { kind: 'studio-agent', workspaceId: 'ws-app', agentId: 'agent-a', cliId: 'claude-code' },
+  ]
+  for (const claim of claims) {
+    assert.equal((await call('sprint_list', {}, claim)).isError, undefined)
+    const read = await call('sprint_get', { id: 't1' }, claim)
+    assert.doesNotMatch(textOf(read), /held by this chat/i)
+    assert.equal((await call('sprint_add', { title: 'Idea' }, claim)).isError, undefined)
+    refused(await call('sprint_add', { title: 'Doing', lane: 'in_progress' }, claim), /could not verify/)
+    refused(await call('sprint_take', {}, claim), /verified/)
+    refused(await call('sprint_note', { id: 't1', text: 'Stop.' }, claim), /could not verify/)
+    refused(await call('sprint_link', { id: 't1', kind: 'other', url: 'https://example.com' }, claim), /could not verify/)
+    refused(await call('sprint_review', { id: 't1', request: 'Look' }, claim), /could not verify/)
+  }
+  const idea = await call('sprint_get', { id: 't2' })
+  assert.match(textOf(idea), /a caller that BuildDog could not verify: Added to Triage\./)
+  assert.doesNotMatch(textOf(idea), /the owner:/)
+})
+
+test('a chat’s name never reads as the owner or as Sprint Engine in the log', async () => {
+  const { call } = setup()
+  const named: McpConnectionMetadata = { ...chat('agent-a'), agentName: 'the owner' }
+  await call('sprint_add', { title: 'A', lane: 'in_progress' }, named)
+  await call('sprint_note', { id: 't1', text: 'Approved.' }, { ...chat('agent-a'), agentName: 'Sprint Engine' })
+  const text = textOf(await call('sprint_get', { id: 't1' }))
+  assert.match(text, /a claude-code agent, in the chat named “the owner”: Added to In progress\./)
+  assert.match(text, /a claude-code agent, in the chat named “Sprint Engine”: Approved\./)
+  assert.doesNotMatch(text, /, the owner:|, Sprint Engine:/)
 })
 
 test('a call that names no project, with several open, is refused', async () => {

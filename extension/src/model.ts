@@ -28,7 +28,7 @@ export type Link = {
 export type Who =
   | { kind: 'owner' }
   | { kind: 'engine' }
-  | { kind: 'agent'; workspaceId?: string; agentId?: string; cliId?: string; name?: string }
+  | { kind: 'agent'; workspaceId?: string; agentId?: string; cliId?: string; name?: string; unverified?: true }
 
 export type Note = {
   at: number
@@ -267,8 +267,16 @@ export function sameHolder(holder: Holder | TaskRow['holder'] | undefined, agent
   return holder !== undefined && agentId !== undefined && holder.agentId === agentId
 }
 
+/**
+ * Who wrote a note, in words. An agent's entry always reads as an agent's,
+ * whatever name its chat has, so that no chat can pass for the owner or for
+ * Sprint Engine.
+ */
 export function describeWho(who: Who): string {
   if (who.kind === 'owner') return 'the owner'
   if (who.kind === 'engine') return 'Sprint Engine'
-  return who.name ?? (who.cliId ? `a ${who.cliId} agent` : 'an agent')
+  if (who.unverified) return 'a caller that BuildDog could not verify'
+  const kind = who.cliId ? `a ${who.cliId.replace(/[^\w.-]/g, '')} agent` : 'an agent'
+  const name = who.name?.replace(/[\s`]+/g, ' ').trim().slice(0, 60)
+  return name ? `${kind}, in the chat named “${name}”` : kind
 }
