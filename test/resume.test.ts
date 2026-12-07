@@ -202,3 +202,29 @@ test('a chat that the app has not listed yet after it starts is waited for, not 
   assert.equal(sent.length, 1)
   assert.equal((await next.engine.get(ROOT, 't1')).limitStop?.outcome, 'resumed')
 })
+
+test('a resume is claimed on the task as it is stored, not on what the check read before', async () => {
+  let during: (() => Promise<void>) | null = null
+  const { engine, owner, stop, reset, sent } = await working({
+    services: {
+      'conversation.module-service': (registry) => ({
+        ...registry,
+        // The check reads the board, then lists its chats: the owner acts in between.
+        list: async (...args: unknown[]) => {
+          const act = during
+          during = null
+          if (act) await act()
+          return registry.list?.(...args)
+        },
+      }),
+    },
+  })
+  await stop()
+  during = async () => {
+    await engine.move(ROOT, 't1', 'in_review', 0, owner)
+    await engine.move(ROOT, 't1', 'in_progress', 0, owner)
+  }
+  await reset()
+  assert.equal(sent().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+})

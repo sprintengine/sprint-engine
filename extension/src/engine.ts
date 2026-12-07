@@ -845,12 +845,17 @@ export function createEngine(deps: EngineDeps) {
 
     /**
      * Marks the message that tells a task's chat to carry on after a plan
-     * limit as on its way, before it is sent, so that it is sent once.
+     * limit as on its way, before it is sent, so that it is sent once. The
+     * launcher decided on what it read earlier, so the claim decides again on
+     * the task as it is stored: still In progress, not archived, held by the
+     * same chat, with the same stop, and no outcome or message on its way.
      */
     async claimResume(root: string, id: string, stop: LimitStop, commandId: string) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane !== 'in_progress' || task.archived || task.holder?.agentId !== stop.agentId) return null
+        const known = task.limitStop
+        if (known?.agentId !== stop.agentId || known.hitAt !== stop.hitAt || known.outcome || known.sending) return null
         const before = structuredClone(task)
         task.limitStop = { ...stop, sending: commandId }
         await save(store, index, commits, before, task)
