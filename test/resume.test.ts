@@ -375,3 +375,21 @@ test('a chat that works while the same notice is still on it has not carried on,
   await reset()
   assert.equal(sent().length, 1)
 })
+
+test('a resume that waited for a place and meets the limit again waits for the limit, and its card no longer says it waits for an agent', async () => {
+  const { engine, owner, stop, reset, settled, fake, worker, now } = await working()
+  await engine.setSettings(ROOT, { maxAgents: 1 })
+  await stop()
+  await engine.add(ROOT, { title: 'B', lane: 'ready', cli: 'codex' }, owner)
+  await settled()
+  await reset()
+  assert.ok((await engine.get(ROOT, 't1')).limitStop?.waitsForAgent)
+
+  fake.services.usageLimits.limit('claude-code', now() + HOUR)
+  worker.launcher.tick()
+  await settled()
+  const row = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  assert.ok(row)
+  assert.equal(row.limitStop?.waitsForAgent, undefined)
+  assert.notEqual(supportingLine(row), 'Waits for a free agent')
+})

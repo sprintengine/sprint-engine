@@ -500,9 +500,13 @@ export function createLauncher(deps: LauncherDeps) {
       }
       const until = known.heldUntil ?? known.resetsAt
       if (state.known && state.limited) {
-        // A later window holds it back too, such as a weekly limit behind the session one: wait for that one.
-        if (state.resetsAt !== null && (until === null || state.resetsAt > until)) {
-          await engine.setLimitStop(root, row.id, { ...known, heldUntil: state.resetsAt })
+        // A later window holds it back too, such as a weekly limit behind the
+        // session one: wait for that one. A resume that waited for a place
+        // now waits for the limit instead, so its card stops saying so.
+        const later = state.resetsAt !== null && (until === null || state.resetsAt > until)
+        if (later || known.waitsForAgent) {
+          const { waitsForAgent: _waited, ...rest } = known
+          await engine.setLimitStop(root, row.id, { ...rest, ...(later && state.resetsAt !== null ? { heldUntil: state.resetsAt } : {}) })
         }
         continue
       }
