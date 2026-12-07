@@ -110,6 +110,61 @@ test('deleting a task that one of the board’s chats works on stops that chat b
   assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
 })
 
+/** A conversation service whose creates wait until the test lets them go, as a slow start of a chat would. */
+function slowCreates() {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let asked: () => void = () => {}
+  const started = new Promise<void>((resolve) => (asked = resolve))
+  return {
+    gate: release,
+    started,
+    services: {
+      // biome-ignore lint/suspicious/noExplicitAny: a registry's methods differ from service to service.
+      'conversation.module-service': (registry: Record<string, (...args: any[]) => any>) => ({
+        ...registry,
+        create: async (...args: unknown[]) => {
+          asked()
+          await gate
+          return registry.create?.(...args)
+        },
+      }),
+    },
+  }
+}
+
+test('deleting a task while the board is still starting its chat waits for the chat, and stops it', async () => {
+  const slow = slowCreates()
+  const { fake, engine, owner, settled, chats } = await setup({ services: slow.services })
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await slow.started
+  const deleting = fake.methods.operate('task.delete', { ...ws, id: 't1' })
+  // The delete archives the task first, so the chat finds it archived when it is ready.
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  slow.gate()
+  assert.ok((await deleting).ok)
+  // The chat was stopped before the delete answered.
+  assert.equal(chats().length, 1)
+  assert.equal(chats()[0]?.stopped, true)
+  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
+  await settled()
+})
+
+test('a chat that is ready only after its task was deleted is stopped', async () => {
+  const slow = slowCreates()
+  const { engine, owner, settled, chats } = await setup({ services: slow.services })
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await slow.started
+  await engine.archive(ROOT, 't1', true, owner)
+  await engine.deleteArchived(ROOT, 't1')
+  slow.gate()
+  await settled()
+  assert.equal(chats().length, 1)
+  assert.equal(chats()[0]?.stopped, true)
+})
+
 test('an archived task whose chat the board is still stopping is not deleted yet', async () => {
   const { engine, owner, settled, worker } = await setup()
   await engine.setSettings(ROOT, { pickUpReady: true })

@@ -263,15 +263,19 @@ export function createMethods(deps: MethodDeps) {
     'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
       // A task that is not archived yet is archived first, which stops the
       // chat that the board started for it. The delete waits a little for
-      // that stop, because the record is what names the chat to stop.
+      // that stop, because the record is what names the chat to stop. A chat
+      // that the board is still starting for the task finds it archived when
+      // it is ready, and is stopped then, so the delete waits for that too.
       let task = await engine.get(root, params.id)
       if (!task.archived) task = await engine.archive(root, params.id, true, { kind: 'owner' })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))
+      await Promise.race([launcher.beforeTake(root, params.id), deadline])
       if (task.stopping?.length) {
         launcher.pump(root)
-        let timer: ReturnType<typeof setTimeout> | undefined
-        await Promise.race([launcher.settled(), new Promise((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))])
-        clearTimeout(timer)
+        await Promise.race([launcher.settled(), deadline])
       }
+      clearTimeout(timer)
       const deleted = await engine.deleteArchived(root, params.id)
       changed(root)
       return deleted

@@ -697,7 +697,7 @@ export function createLauncher(deps: LauncherDeps) {
       result = { ok: false, code: 'conversation_start_failed', message: error instanceof Error ? error.message : String(error) }
     }
     if (!result.ok) {
-      await engine.launchFailed(root, task.id, commandId, result.message)
+      await gone(engine.launchFailed(root, task.id, commandId, result.message))
       return
     }
     const conversation = result.conversation
@@ -709,9 +709,20 @@ export function createLauncher(deps: LauncherDeps) {
       ownChat: true,
       since: deps.now(),
     }
-    const assigned = await engine.assignLaunched(root, task.id, holder, commandId)
-    // The task moved while the chat was starting: the chat has nothing to do.
+    // The task moved, was archived or was deleted while the chat was starting:
+    // the chat has nothing to do, and nothing else would ever stop it.
+    const assigned = await gone(engine.assignLaunched(root, task.id, holder, commandId))
     if (!assigned) await chats.stop({ workspaceId: conversation.workspaceId, agentId: conversation.agentId })
+  }
+
+  /** The answer of a change to a task, or null when the task no longer exists. */
+  const gone = async <T>(work: Promise<T>): Promise<T | null> => {
+    try {
+      return await work
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'not_found') return null
+      throw error
+    }
   }
 
   return {
