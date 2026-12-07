@@ -522,6 +522,9 @@ export function createEngine(deps: EngineDeps) {
       mustBeVerified(actor)
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        if (actor.kind === 'agent' && task.holder && task.holder.agentId !== actor.caller.agentId) {
+          throw new OpError('not_allowed', `Another agent holds task ${id}, so only that agent can attach links to it. Add a note instead.`)
+        }
         const before = structuredClone(task)
         const existing = task.links.find((known) => normaliseUrl(known.url) === normaliseUrl(link.url))
         if (existing) {
@@ -547,8 +550,13 @@ export function createEngine(deps: EngineDeps) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
-        if (actor.kind === 'agent' && task.holder && task.holder.agentId !== actor.caller.agentId) {
-          throw new OpError('not_allowed', `Another agent holds task ${id}. Only the agent that holds it can send it to review.`)
+        if (actor.kind === 'agent' && task.holder?.agentId !== actor.caller.agentId) {
+          throw new OpError(
+            'not_allowed',
+            task.holder
+              ? `Another agent holds task ${id}. Only the agent that holds it can send it to review.`
+              : `Nobody holds task ${id}. Only the agent that holds a task can send it to review.`,
+          )
         }
         const before = structuredClone(task)
         moveTo(index, task, 'in_review')

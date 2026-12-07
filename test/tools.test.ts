@@ -143,6 +143,19 @@ test('a chat’s name never reads as the owner or as Sprint Engine in the log', 
   assert.doesNotMatch(text, /, the owner:|, Sprint Engine:/)
 })
 
+test('on a task another chat holds, an agent may only add a note', async () => {
+  const { call } = setup()
+  await call('sprint_add', { title: 'Mine', lane: 'in_progress' })
+  await call('sprint_add', { title: 'Nobody’s' })
+  const other = chat('agent-b')
+  assert.equal((await call('sprint_note', { id: 't1', text: 'I saw a related bug.' }, other)).isError, undefined)
+  refused(await call('sprint_link', { id: 't1', kind: 'pull_request', url: 'https://github.com/owner/repo/pull/9' }, other), /Another agent holds task t1/)
+  refused(await call('sprint_review', { id: 't1', request: 'Done?' }, other), /Another agent holds task t1/)
+  // A task that nobody holds takes a link, but not a review request.
+  assert.equal((await call('sprint_link', { id: 't2', kind: 'other', url: 'https://example.com/notes' }, other)).isError, undefined)
+  refused(await call('sprint_review', { id: 't2', request: 'Shall I?' }, other), /Nobody holds task t2/)
+})
+
 test('a call that names no project, with several open, is refused', async () => {
   const { call } = setup()
   refused(await call('sprint_list', {}, { kind: 'external-local' }), /does not say which project/)
