@@ -21,7 +21,7 @@ import {
 import type { BoardView } from '../methods'
 import { LANES, type TaskRow } from '../model'
 import { addTask, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
-import { type CardContext, type FooterPart, footerOf, LANE_LOOK, type Lanes, supportingLine } from './view'
+import { type CardContext, cardTitle, type FooterPart, footerOf, LANE_LOOK, type Lanes, supportingLine } from './view'
 
 function Part({ part }: { part: FooterPart }) {
   switch (part.kind) {
@@ -48,7 +48,7 @@ function TaskCard({ row, context, selected }: { row: TaskRow; context: CardConte
   return (
     <BoardCard
       id={row.id}
-      title={row.title}
+      title={cardTitle(row)}
       {...(line ? { description: line } : {})}
       {...(saved ? { draggable: true, onPress: () => selectTask(row.id), selected } : {})}
     >

@@ -6,7 +6,7 @@
 import type { IconName } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from '../methods'
-import { LANES, type Lane, type TaskRow } from '../model'
+import { LANES, type Lane, oneLine, type TaskRow } from '../model'
 
 /** How each lane looks: its lifecycle glyph, and what it says when it is empty. */
 export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
@@ -122,12 +122,23 @@ export type CardContext = {
   locale: string
 }
 
-/** The card's one supporting line: the review request in review, why it did not start, or the latest note. */
+/** The most that BuildDog's catalogue takes in a card's title or description, in UTF-16 units. */
+export const CARD_TEXT_MAX = 1024
+
+/**
+ * The card's one supporting line: the review request in review, why it did
+ * not start, or the latest note. Agents and the app wrote these, so each is
+ * put on one line, cleared of control and format characters, and cut to what
+ * the catalogue takes; the full text stays in the task's log.
+ */
 export function supportingLine(row: TaskRow): string | undefined {
-  if (row.lane === 'in_review' && row.review) return row.review
-  if (row.lane === 'ready' && row.launch?.failed) return row.launch.failed
-  return row.note
+  const text = row.lane === 'in_review' && row.review ? row.review : row.lane === 'ready' && row.launch?.failed ? row.launch.failed : row.note
+  if (text === undefined) return undefined
+  return oneLine(text, CARD_TEXT_MAX) || undefined
 }
+
+/** A card's title, on one line and cleared of control and format characters. */
+export const cardTitle = (row: TaskRow): string => oneLine(row.title, CARD_TEXT_MAX) || row.id
 
 /** The number of a pull request's address, such as 846 for `…/pull/846`. */
 export function pullRequestNumber(url: string): number | null {

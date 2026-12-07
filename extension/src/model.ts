@@ -257,10 +257,23 @@ export function rowOf(task: Task): TaskRow {
   return row
 }
 
-/** Text on one line, cut to `max` characters with an ellipsis when it is longer. */
+/**
+ * Text on one line, for a card or a row: runs of white space become one
+ * space, and control and format characters are dropped, because bidi
+ * overrides and zero-width characters let a writer reverse or hide text, and
+ * a control character takes six bytes in stored JSON. Text longer than `max`
+ * UTF-16 units, which is how BuildDog's catalogue counts, is cut on a whole
+ * code point and ends with an ellipsis, so a surrogate pair is never split.
+ */
 export function oneLine(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`
+  const flat = text.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+  if (flat.length <= max) return flat
+  let cut = ''
+  for (const point of flat) {
+    if (cut.length + point.length > max - 1) break
+    cut += point
+  }
+  return `${cut.trimEnd()}…`
 }
 
 /** A pull request's address in one spelling, so a merge finds the task that linked it. */

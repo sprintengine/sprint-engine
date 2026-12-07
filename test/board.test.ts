@@ -8,7 +8,7 @@ import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/ext
 
 import { moveCard } from '../extension/src/board/state'
 import { type CardContext, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
-import type { Lane, TaskRow } from '../extension/src/model'
+import { type Lane, oneLine, type TaskRow } from '../extension/src/model'
 import * as panel from '../extension/src/panel'
 import { sampleBoard } from '../extension/src/panel.check'
 import { ROOT, setup } from './harness'
@@ -340,4 +340,32 @@ test('the sample board draws every kind of card as BuildDog would, with no warni
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
+})
+
+// --- Text that agents and the app wrote -----------------------------------------
+
+test('a long failure is cut to what the catalogue takes, and the panel still draws', async () => {
+  const failed = `The chat could not be started: ${'x'.repeat(3000)}`
+  const long = sampleBoard()
+  const ready = long.lanes.find((lane) => lane.lane === 'ready')
+  const row = ready?.tasks.find((task) => task.id === 't7')
+  assert.ok(row?.launch)
+  row.launch.failed = failed
+  const line = supportingLine(row) ?? ''
+  assert.ok(line.length <= 1024)
+  assert.ok(line.endsWith('…'))
+  const view = await mountPanel(panel, { manifest, panelId: 'board', results: { 'worker.read': () => ({ ok: true, result: long }) } })
+  await view.settled()
+  assert.equal(String(view.find({ type: 'BoardCard', label: 'Export a board as a file' })?.props.description).length, line.length)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('one line drops control and format characters, and never splits a surrogate pair', () => {
+  // A right-to-left override and a zero-width space would reverse or hide words on a card.
+  assert.equal(oneLine('Merge \u202Eniam\u202C now\u200B,\nplease\u0007', 100), 'Merge niam now, please')
+  const cut = oneLine('😀'.repeat(10), 6)
+  assert.ok(cut.length <= 6)
+  assert.equal(cut, '😀😀…')
+  assert.doesNotMatch(cut, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
 })
