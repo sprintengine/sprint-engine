@@ -141,8 +141,31 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
     return index
   }
 
+  // What the archive key holds, as this store last read or wrote it.
+  let storedArchive: TaskRow[] = []
+  const remember = (rows: TaskRow[]) => {
+    storedArchive = rows
+  }
+
   const writeMain = (index: BoardIndex) => set(INDEX_KEY, { ...index, rows: index.rows.filter((row) => !row.archived) })
-  const writeArchive = (index: BoardIndex) => set(ARCHIVE_KEY, { version: 1, rows: index.rows.filter((row) => row.archived) })
+  const writeArchive = async (rows: TaskRow[]) => {
+    await set(ARCHIVE_KEY, { version: 1, rows })
+    remember(rows)
+  }
+
+  // Writes the index's two keys. The key that gains a row is written first,
+  // so that a write that fails between the two leaves a row in both keys,
+  // which a read merges, and never in neither. The archive key is written
+  // only when its rows changed.
+  const writeBoth = async (index: BoardIndex) => {
+    const archived = index.rows.filter((row) => row.archived)
+    const changed = JSON.stringify(archived) !== JSON.stringify(storedArchive)
+    const had = new Set(storedArchive.map((row) => row.id))
+    const archiveGains = archived.some((row) => !had.has(row.id))
+    if (changed && archiveGains) await writeArchive(archived)
+    await writeMain(index)
+    if (changed && !archiveGains) await writeArchive(archived)
+  }
 
   return {
     root,
@@ -154,12 +177,12 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
       const value = values[INDEX_KEY] as BoardIndex | undefined
       if (!value || value.version !== 1 || !Array.isArray(value.rows)) return rebuild()
       const archived = (values[ARCHIVE_KEY] as { rows?: TaskRow[] } | undefined)?.rows ?? []
+      remember(archived)
       const seen = new Set(value.rows.map((row) => row.id))
       return { ...value, rows: [...value.rows, ...archived.filter((row) => !seen.has(row.id))] }
     },
     async writeIndex(index) {
-      await writeArchive(index)
-      await writeMain(index)
+      await writeBoth(index)
     },
     async readTask(id) {
       return ((await get(taskKey(id))) as Task | undefined) ?? null
@@ -208,14 +231,9 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
       await set(taskKey(task.id), task)
       const row = rowOf(task)
       const at = index.rows.findIndex((existing) => existing.id === task.id)
-      const wasArchived = at !== -1 && index.rows[at]?.archived === true
       if (at === -1) index.rows.push(row)
       else index.rows[at] = row
-      // The key that gains the row is written first, so that a write that
-      // fails between the two leaves the row in both, never in neither.
-      if (task.archived) await writeArchive(index)
-      await writeMain(index)
-      if (!task.archived && wasArchived) await writeArchive(index)
+      await writeBoth(index)
     },
     async readFeature(id) {
       return ((await get(featureKey(id))) as Feature | undefined) ?? null

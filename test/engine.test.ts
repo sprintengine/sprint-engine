@@ -8,6 +8,7 @@ import { getModuleStorage, type ModuleStorageService } from '@builddog/extension
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
 import { type Caller, createEngine } from '../extension/src/engine'
+import { createBoardStore } from '../extension/src/store'
 import { OpError } from '../extension/src/errors'
 import { normaliseTaskId, orderAt } from '../extension/src/model'
 import { manifest } from './manifest'
@@ -454,4 +455,23 @@ test('while the chat that a task was taken from is still stopping, nothing takes
 
   await engine.clearStopping(ROOT, 't1', 'agent-a')
   assert.ok(await engine.markLaunching(ROOT, 't1', 'c2'))
+})
+
+test('a row that leaves the archive is written to the main index first', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const { flaky, state } = flakyStorage(getModuleStorage(fake.host))
+  const engine = createEngine({ storage: flaky, now: () => 1_000_000 })
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  await engine.archive(ROOT, 't1', true, { kind: 'owner' })
+
+  // A whole-index write, as a repair makes, that brings t1 back out of the archive.
+  const store = createBoardStore(flaky, ROOT)
+  const index = await store.readIndex()
+  const row = index.rows.find((known) => known.id === 't1')
+  assert.ok(row)
+  row.archived = false
+  state.failing = 'index'
+  await assert.rejects(store.writeIndex(index), /disk is full/)
+  const archived = fake.services.storage.peek('archived', ROOT) as { rows: Array<{ id: string }> }
+  assert.deepEqual(archived.rows.map((known) => known.id), ['t1'], 'the row is still in the archive')
 })
