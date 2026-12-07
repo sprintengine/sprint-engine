@@ -20,6 +20,7 @@ import {
   type Lane,
   LIMITS,
   type Link,
+  type LimitStop,
   type LinkKind,
   MAX_AGENTS_LIMIT,
   normaliseUrl,
@@ -332,6 +333,9 @@ export function createEngine(deps: EngineDeps) {
       delete task.holder
     }
     if (to !== 'in_review') delete task.review
+    // The board resumes a chat that a limit stopped only while its task is
+    // In progress, so a task that leaves the lane forgets the stop.
+    if (to !== 'in_progress') delete task.limitStop
   }
 
   const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
@@ -714,6 +718,7 @@ export function createEngine(deps: EngineDeps) {
         if (archived) {
           delete task.launch
           delete task.limitWait
+          delete task.limitStop
           // Nobody works on an archived task. Done keeps who did the work.
           if (task.lane !== 'done') stopHolderChat(task)
         }
@@ -812,6 +817,27 @@ export function createEngine(deps: EngineDeps) {
         const before = structuredClone(task)
         if (wait) task.limitWait = wait
         else delete task.limitWait
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /**
+     * Records that a plan limit stopped the chat that holds a task, or what
+     * became of that stop, while the task is In progress and that chat still
+     * holds it. An outcome is final: a stop that was resumed is never marked
+     * as waiting again. A note, when given, goes in the task's log.
+     */
+    async setLimitStop(root: string, id: string, stop: LimitStop, text?: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane !== 'in_progress' || task.archived || task.holder?.agentId !== stop.agentId) return null
+        const known = task.limitStop
+        if (known?.agentId === stop.agentId && known.hitAt === stop.hitAt && known.outcome) return null
+        if (JSON.stringify(known ?? null) === JSON.stringify(stop) && !text) return task
+        const before = structuredClone(task)
+        task.limitStop = stop
+        if (text) note(task, { kind: 'engine' }, text)
         await save(store, index, commits, before, task)
         return task
       })

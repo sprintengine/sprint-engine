@@ -75,6 +75,28 @@ export type LimitWait = {
   since: number
 }
 
+/**
+ * A chat of the board's whose turn a plan limit stopped while it worked on a
+ * task, as the chat's own summary said it. The board tells the chat to carry
+ * on once the limit resets, at most once for each stop.
+ */
+export type LimitStop = {
+  agentId: string
+  cli: string
+  model?: string
+  /** When the limit stopped the chat's turn. It names the stop, so the same stop is never resumed twice. */
+  hitAt: number
+  /** When the limit lifts (epoch ms), or null when nothing said. */
+  resetsAt: number | null
+  /**
+   * What became of the stop: the board told the chat to carry on, the chat
+   * was stopped, it carried on without the board (the owner wrote to it, or
+   * BuildDog resumed it), or the message to carry on could not be sent.
+   * Absent while the board waits for the reset.
+   */
+  outcome?: 'resumed' | 'stopped' | 'carried_on' | 'failed'
+}
+
 /** The engine's record of a chat it started for a task that is still in Ready. */
 export type Launch = {
   at: number
@@ -100,6 +122,7 @@ export type Task = {
   model?: string
   review?: string
   limitWait?: LimitWait
+  limitStop?: LimitStop
   launch?: Launch
   /**
    * The pull requests whose merge has moved this task to Done. A merge moves
@@ -145,6 +168,7 @@ export type TaskRow = {
   model?: string
   review?: string
   limitWait?: LimitWait
+  limitStop?: LimitStop
   launch?: Launch
   stopping?: ChatRef[]
   pullRequests: string[]
@@ -253,6 +277,7 @@ export function rowOf(task: Task): TaskRow {
   if (task.model) row.model = task.model
   if (task.review) row.review = task.review
   if (task.limitWait) row.limitWait = task.limitWait
+  if (task.limitStop) row.limitStop = task.limitStop
   if (task.launch) row.launch = task.launch
   if (task.stopping?.length) row.stopping = task.stopping
   const latest = task.log.findLast((entry) => entry.written)

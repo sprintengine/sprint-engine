@@ -14,12 +14,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import type {
   ModuleConversationService,
   ModuleConversationStatus,
+  ModuleConversationSummary,
 } from '@builddog/extension-sdk'
 
 import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
-import type { BoardIndex, BoardSettings, Holder, Lane, LimitWait, Task, TaskRow } from './model'
-import { chatName, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
+import type { BoardIndex, BoardSettings, Holder, Lane, LimitStop, LimitWait, Task, TaskRow } from './model'
+import { chatName, limitResumePrompt, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
 import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
 /** The statuses of a chat that is doing work, and so takes one of the board's places. */
@@ -209,11 +210,23 @@ export function createLauncher(deps: LauncherDeps) {
 
   // --- Places: how many of the board's chats are working now ---------------
 
-  const statuses = async (): Promise<Map<string, ModuleConversationStatus | 'absent'>> => {
+  // The chats that were seen with a session running during this worker's
+  // run. One of them that has none now was stopped while the app was open;
+  // after the app starts, every chat has none until it runs again.
+  const seenLive = new Set<string>()
+
+  /** The extension's chats as the app lists them now, by agent id. */
+  const readChats = async (): Promise<Map<string, ModuleConversationSummary>> => {
     if (!chats) return new Map()
     const list = await chats.list()
-    return new Map(list.map((chat) => [chat.agentId, chat.status]))
+    for (const chat of list) if (chat.status !== 'absent') seenLive.add(chat.agentId)
+    return new Map(list.map((chat) => [chat.agentId, chat]))
   }
+
+  const statusesOf = (summaries: Map<string, ModuleConversationSummary>): Map<string, ModuleConversationStatus | 'absent'> =>
+    new Map([...summaries].map(([agentId, chat]) => [agentId, chat.status]))
+
+  const statuses = async (): Promise<Map<string, ModuleConversationStatus | 'absent'>> => statusesOf(await readChats())
 
   // A chat counts while it works: one that holds a task, and one that the
   // owner took a task away from until its stop is confirmed.
@@ -341,6 +354,71 @@ export function createLauncher(deps: LauncherDeps) {
     }
   }
 
+  // --- Chats that a plan limit stopped ---------------------------------------
+  //
+  // BuildDog's own resume of a chat that a limit stopped is off unless the
+  // owner turns it on, so the board resumes its own chats. While the chat's
+  // summary carries `usageLimit`, the board records the stop on the task, so
+  // that it is remembered after the notice goes away at the reset and after
+  // the app restarts. Once the limit for the chat's CLI and model has reset,
+  // by the margin that a waiting start keeps too, the chat is sent one short
+  // message to carry on, with a command id made from the stop, so it is sent
+  // at most once for each stop. The board leaves the chat alone when BuildDog
+  // has a resume scheduled for it, when it works again by itself, when the
+  // owner wrote to it before the reset, when it was stopped, and when its
+  // task leaves In progress.
+
+  const resumeAfterLimits = async (root: string, index: BoardIndex, seen: Map<string, ModuleConversationSummary>, now: number): Promise<void> => {
+    if (!chats) return
+    for (const row of index.rows) {
+      const holder = row.holder
+      if (row.lane !== 'in_progress' || row.archived || !holder?.ownChat) continue
+      const chat = seen.get(holder.agentId)
+      const notice = chat?.usageLimit
+      const known = row.limitStop?.agentId === holder.agentId ? row.limitStop : undefined
+      if (chat && notice && known?.hitAt !== notice.hitAt) {
+        // BuildDog resumes this one itself, or its resume was refused.
+        if (notice.resumeAt !== null || notice.failure) continue
+        const model = chat.modelId || holder.model
+        const stop: LimitStop = { agentId: holder.agentId, cli: notice.cli, ...(model ? { model } : {}), hitAt: notice.hitAt, resetsAt: notice.resetsAt }
+        await engine.setLimitStop(root, row.id, stop)
+        continue
+      }
+      if (!known || known.outcome) continue
+      const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
+      const status = chat?.status ?? 'absent'
+      if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
+        await end('carried_on')
+        continue
+      }
+      // BuildDog drops a notice before its reset only when the owner wrote to the chat.
+      if (chat && !notice && known.resetsAt !== null && now < known.resetsAt) {
+        await end('carried_on')
+        continue
+      }
+      if (!chat || status === 'stopped' || status === 'failed' || (status === 'absent' && seenLive.has(holder.agentId))) {
+        await end('stopped', 'A plan limit stopped the chat of this task, and the chat was stopped before the limit reset, so the board did not tell it to carry on.')
+        continue
+      }
+      const state = limitOf(known.cli, known.model)
+      if (state.known && state.limited) {
+        // A later window holds it back too, such as a weekly limit behind the session one: wait for that one.
+        if (state.resetsAt !== null && (known.resetsAt === null || state.resetsAt > known.resetsAt)) {
+          await engine.setLimitStop(root, row.id, { ...known, resetsAt: state.resetsAt })
+        }
+        continue
+      }
+      const due = known.resetsAt !== null ? now >= known.resetsAt + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
+      if (!due) continue
+      const sent = await chats.send(
+        { workspaceId: holder.workspaceId, agentId: holder.agentId },
+        { message: limitResumePrompt(row), commandId: `sprint-resume-${boardKey(root)}-${row.id}-${known.hitAt}` },
+      )
+      if (sent.ok) await end('resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
+      else await end('failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+    }
+  }
+
   const pump = async (root: string): Promise<void> => {
     if (!chats) return
     // Nothing starts on a limit that the board has not read yet.
@@ -348,13 +426,15 @@ export function createLauncher(deps: LauncherDeps) {
     const now = deps.now()
     const settings = await engine.settings(root)
     let index = await engine.readIndex(root)
-    const status = await statuses()
+    const seen = await readChats()
+    const status = statusesOf(seen)
     await settleStopping(root, index, status)
     const cutShort = index.rows.filter((row) => row.lane === 'ready' && !row.holder && !row.archived && launchIsActive(row))
     for (const row of cutShort) await resume(root, row, settings, index.homeWorkspaceId)
     // A replay may have started a chat or dropped its reservation: decide on what is stored now.
     if (cutShort.length > 0) index = await engine.readIndex(root)
     await refreshWorkingHolds(root, index, now)
+    await resumeAfterLimits(root, index, seen, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
     // An older BuildDog ignores the worktree and starts every chat in the

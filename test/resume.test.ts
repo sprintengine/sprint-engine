@@ -1,0 +1,180 @@
+// The board resumes its own chats after a plan limit that stopped them
+// resets, because BuildDog's own resume is off unless the owner turns it on.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import type { ModuleConversationRef, ModuleConversationUsageLimit } from '@builddog/extension-sdk'
+
+import { RESET_MARGIN_MS } from '../extension/src/launcher'
+import { ROOT, reopen, setup } from './harness'
+
+const HOUR = 3_600_000
+const CONTINUE = /The plan limit that stopped this chat has reset\. Carry on with task t1/
+
+/** A board whose chat works on t1, and the levers of a limit that stops that chat. */
+async function working(options: Parameters<typeof setup>[0] = {}) {
+  const board = await setup(options)
+  await board.engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, board.owner)
+  await board.settled()
+  const record = board.chats()[0]
+  assert.ok(record)
+  const ref: ModuleConversationRef = { workspaceId: record.summary.workspaceId, agentId: record.summary.agentId }
+  assert.equal((await board.engine.get(ROOT, 't1')).lane, 'in_progress')
+  const conversations = board.fake.services.conversations
+  const resetsAt = board.now() + HOUR
+  const hitAt = board.now()
+  /** The limit stops the chat's turn: the plan is limited, and the chat's summary says so. */
+  const stop = async (notice: Partial<ModuleConversationUsageLimit> = {}) => {
+    board.fake.services.usageLimits.limit('claude-code', resetsAt)
+    conversations.setStatus(ref, 'ready')
+    conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt, hitAt, resumeAt: null, ...notice })
+    await board.settled()
+  }
+  /** The clock passes the reset; the plan is no longer limited, and the notice lapses. */
+  const reset = async (after = RESET_MARGIN_MS) => {
+    board.advance(HOUR + after)
+    conversations.setUsageLimit(ref, null)
+    board.worker.launcher.tick()
+    await board.settled()
+  }
+  const sent = () => conversations.get(ref)?.sent ?? []
+  return { ...board, ref, conversations, stop, reset, sent, resetsAt, hitAt }
+}
+
+test('a chat that a limit stopped is told once to carry on after the reset, and the task’s log says so', async () => {
+  const { engine, stop, reset, sent, worker, settled, advance } = await working()
+  await stop()
+  const waiting = await engine.get(ROOT, 't1')
+  assert.equal(waiting.limitStop?.outcome, undefined)
+  assert.equal(waiting.limitStop?.cli, 'claude-code')
+
+  // Not before the margin after the reset.
+  await reset(30_000)
+  assert.equal(sent().length, 0)
+
+  advance(RESET_MARGIN_MS)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 1)
+  assert.match(sent()[0] ?? '', CONTINUE)
+  const resumed = await engine.get(ROOT, 't1')
+  assert.equal(resumed.lane, 'in_progress')
+  assert.equal(resumed.limitStop?.outcome, 'resumed')
+  assert.match(resumed.log.at(-1)?.text ?? '', /The limit has reset, so the board told the chat to carry on/)
+
+  // Once for each stop, however many checks follow.
+  worker.launcher.tick()
+  worker.launcher.chatsChanged()
+  await settled()
+  assert.equal(sent().length, 1)
+})
+
+test('a later stop of the same chat is resumed again after its own reset', async () => {
+  const { engine, stop, reset, sent, fake, ref, conversations, now, advance, worker, settled } = await working()
+  await stop()
+  await reset()
+  assert.equal(sent().length, 1)
+  const second = now() + HOUR
+  fake.services.usageLimits.limit('claude-code', second)
+  conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt: second, hitAt: now(), resumeAt: null })
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  advance(HOUR + RESET_MARGIN_MS)
+  conversations.setUsageLimit(ref, null)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 2)
+})
+
+test('the board waits while a later window still holds the chat back', async () => {
+  const { engine, stop, reset, sent, fake, resetsAt, advance, worker, settled, now } = await working()
+  await stop()
+  // The weekly window ran out behind the session one.
+  const weekly = resetsAt + 24 * HOUR
+  fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'seven_day', status: 'rejected', resetsAt: weekly }] })
+  await reset()
+  assert.equal(sent().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.resetsAt, weekly)
+  // The later window resets, but the margin after it has not passed yet.
+  advance(weekly + RESET_MARGIN_MS - 1 - now())
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 0, 'not before the margin after the later reset')
+  advance(1)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 1)
+})
+
+test('a chat that BuildDog resumes itself is left to BuildDog', async () => {
+  const { engine, stop, reset, sent, resetsAt } = await working()
+  await stop({ resumeAt: resetsAt + 60_000 })
+  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+  await reset()
+  assert.equal(sent().length, 0)
+})
+
+test('a chat that the owner wrote to before the reset is not told to carry on', async () => {
+  const { engine, stop, sent, ref, conversations, worker, settled, advance } = await working()
+  await stop()
+  // The owner's message takes the place of a resume: BuildDog drops the notice, and the chat works.
+  conversations.setUsageLimit(ref, null)
+  conversations.setStatus(ref, 'active')
+  await settled()
+  conversations.setStatus(ref, 'ready')
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, 'carried_on')
+  advance(HOUR + RESET_MARGIN_MS)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(sent().length, 0)
+})
+
+test('a chat that was stopped before the reset is not brought back, and the log says why', async () => {
+  const { engine, stop, reset, sent, ref, conversations, settled } = await working()
+  await stop()
+  conversations.setStatus(ref, 'absent')
+  await settled()
+  await reset()
+  assert.equal(sent().length, 0)
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.limitStop?.outcome, 'stopped')
+  assert.match(task.log.at(-1)?.text ?? '', /was stopped before the limit reset/)
+})
+
+test('a task that left In progress is not resumed', async () => {
+  const { engine, owner, stop, reset, sent } = await working()
+  await stop()
+  await engine.review(ROOT, 't1', 'Is this the right approach?', owner)
+  await reset()
+  assert.equal(sent().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+})
+
+test('after the app was closed through the reset, the chat is told to carry on when it opens', async () => {
+  const first = await working()
+  await first.stop()
+  const { ref, resetsAt, hitAt } = first
+  const next = await reopen(first, HOUR + RESET_MARGIN_MS, {
+    // The app finds the board's chat again, with no session running yet.
+    before: async (fake) => {
+      fake.services.conversations.restore({ ...ref, status: 'absent', cli: 'claude-code' })
+    },
+  })
+  await next.settled()
+  const sent = next.fake.services.conversations.get(ref)?.sent ?? []
+  assert.equal(sent.length, 1)
+  assert.match(sent[0] ?? '', CONTINUE)
+  const task = await next.engine.get(ROOT, 't1')
+  assert.deepEqual([task.limitStop?.hitAt, task.limitStop?.resetsAt, task.limitStop?.outcome], [hitAt, resetsAt, 'resumed'])
+})
+
+test('without limits:read, the board cannot see a chat’s limit and sends nothing', async () => {
+  const { engine, stop, reset, sent } = await working({ withhold: ['limits:read'] })
+  await stop()
+  await reset()
+  assert.equal(sent().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+})
