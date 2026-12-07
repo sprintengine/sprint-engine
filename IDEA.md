@@ -25,5 +25,5 @@ brief for an agent that works on the extension.
 ## Out of scope
 
 - Specifications, roles, gates and breaking up tasks.
-- The board's real surface, which waits on the SDK's board components. A
-  plain panel stands in for it.
+- The task's detail beside the board, which waits on the SDK's drawer, menu,
+  dialog, agent picker and time input. Pressing a card selects it for now.

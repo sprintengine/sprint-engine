@@ -73,6 +73,8 @@ export type AddInput = {
   links?: Array<{ kind: LinkKind; url: string; title?: string }>
   cli?: string
   model?: string
+  /** The owner's surface names the add, so it can tell the saved task from the card it drew meanwhile. */
+  token?: string
 }
 
 export type EditInput = { title?: string; body?: string; feature?: string | null }
@@ -238,14 +240,17 @@ export function createEngine(deps: EngineDeps) {
   }
 
   const save = async (store: BoardStore, index: BoardIndex, commits: Commit[], before: Task | null, after: Task) => {
+    // The add's token only has to last until the surface that added the task
+    // reads the board once, so the next change lets it go.
+    if (before) delete after.addToken
     trimLog(after)
     after.updatedAt = deps.now()
     await store.saveTask(index, after)
     commits.push({ root: store.root, before, after })
   }
 
-  const note = (task: Task, who: Who, text: string): void => {
-    task.log.push({ at: deps.now(), who, text })
+  const note = (task: Task, who: Who, text: string, written = false): void => {
+    task.log.push({ at: deps.now(), who, text, ...(written ? { written: true as const } : {}) })
   }
 
   const lastOrder = (index: BoardIndex, lane: Lane, except?: string): number => {
@@ -332,6 +337,7 @@ export function createEngine(deps: EngineDeps) {
   const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
     const from = task.lane
     leaveLane(task, lane)
+    if (from !== lane) task.laneSince = deps.now()
     task.lane = lane
     if (at === undefined) {
       task.order = from === lane ? task.order : lastOrder(index, lane, task.id)
@@ -429,12 +435,14 @@ export function createEngine(deps: EngineDeps) {
           archived: false,
           createdAt: now,
           updatedAt: now,
+          laneSince: now,
         }
         checkLinks(task.links)
         index.nextTask = number + 1
         if (input.feature) task.featureId = await featureFor(store, index, input.feature)
         if (input.cli) task.cli = input.cli
         if (input.model) task.model = input.model
+        if (input.token && actor.kind === 'owner') task.addToken = input.token
         if (lane === 'in_progress' && actor.kind === 'agent') task.holder = holderFor(actor.caller, info)
         note(task, whoOf(actor), `Added to ${LANE_TITLES[lane]}.`)
         try {
@@ -628,7 +636,7 @@ export function createEngine(deps: EngineDeps) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
-        note(task, whoOf(actor), text)
+        note(task, whoOf(actor), text, true)
         await save(store, index, commits, before, task)
         return task
       })
@@ -691,7 +699,7 @@ export function createEngine(deps: EngineDeps) {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
-        note(task, { kind: 'owner' }, text)
+        note(task, { kind: 'owner' }, text, true)
         await save(store, index, commits, before, task)
         return task
       })
@@ -812,12 +820,14 @@ export function createEngine(deps: EngineDeps) {
     /**
      * Moves every task that links this pull request to Done, and logs it. A
      * merge moves a task once: the app may report it again, and a task that
-     * the owner moved out of Done after the merge stays where it is.
+     * the owner moved out of Done after the merge stays where it is. A task
+     * that the owner had already put in Done stays there and records the
+     * merge too, so that its card can show the pull request as merged.
      */
     async markMerged(root: string, url: string) {
       return change(root, async (store, index, commits) => {
         const wanted = normaliseUrl(url)
-        const rows = index.rows.filter((row) => row.lane !== 'done' && row.pullRequests.includes(wanted))
+        const rows = index.rows.filter((row) => row.pullRequests.includes(wanted) && !row.merged?.includes(wanted))
         const moved: Task[] = []
         const failed: Array<{ id: string; message: string }> = []
         for (const row of rows) {
@@ -826,7 +836,7 @@ export function createEngine(deps: EngineDeps) {
             const task = await store.readTask(row.id)
             if (!task || task.merged?.includes(wanted)) continue
             const before = structuredClone(task)
-            moveTo(index, task, 'done')
+            if (task.lane !== 'done') moveTo(index, task, 'done')
             task.merged = [...(task.merged ?? []), wanted]
             note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
             await save(store, index, commits, before, task)

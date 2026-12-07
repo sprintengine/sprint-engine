@@ -115,3 +115,17 @@ test('after a restart, open pull requests are watched again, and a merge while t
   assert.equal((await next.engine.get(ROOT, 't1')).lane, 'done')
   assert.equal((await next.engine.get(ROOT, 't2')).lane, 'triage')
 })
+
+test('a task the owner put in Done before its pull request merged records the merge where it is', async () => {
+  const { engine, owner, settled, pullRequests } = await setup()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
+  await engine.move(ROOT, 't1', 'done', 0, owner)
+  assert.equal((await engine.list(ROOT, { includeArchived: false }))[0]?.merged, undefined)
+  pullRequests.merge(PR)
+  await settled()
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.lane, 'done')
+  assert.deepEqual(task.merged, [PR])
+  assert.deepEqual((await engine.list(ROOT))[0]?.merged, [PR])
+})

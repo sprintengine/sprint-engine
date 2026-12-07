@@ -100,7 +100,7 @@ test('moving a running task back to Ready stops its chat before the next one sta
   await settled()
   assert.equal(first.stopped, true, 'the first chat is stopped')
   assert.equal(chats().length, 2)
-  assert.equal(await worker.launcher.running(ROOT), 1)
+  assert.equal((await worker.launcher.activity(ROOT)).running, 1)
   const task = await engine.get(ROOT, 't1')
   assert.equal(task.holder?.agentId, chats()[1]?.summary.agentId)
   assert.equal(task.stopping, undefined)
@@ -153,7 +153,7 @@ test('archiving a running task stops its chat, and frees its place only then', a
   assert.equal(chats()[0]?.stopped, true)
   assert.equal(chats().length, 2)
   assert.equal((await engine.get(ROOT, 't2')).lane, 'in_progress')
-  assert.equal(await worker.launcher.running(ROOT), 1)
+  assert.equal((await worker.launcher.activity(ROOT)).running, 1)
 })
 
 test('a chat that cannot be started is said on the task, and not tried again until the task moves', async () => {

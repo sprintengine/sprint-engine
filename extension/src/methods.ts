@@ -21,11 +21,15 @@ import * as read from './validate'
 export type BoardView = {
   /** A short name for the board; `board.changed` events carry the same one. */
   board: string
+  /** The name of the project's folder, which the board belongs to. */
+  project: string
   lanes: Array<{ lane: Lane; title: string; tasks: TaskRow[] }>
   features: FeatureView[]
   settings: BoardSettings
   /** How many of the board's chats are working now. */
   running: number
+  /** The tasks that one of the board's chats is working on or starting now. */
+  working: string[]
   /** The CLIs whose plan limit the app reports, which may wait for a limit to reset. */
   limitClis: string[]
 }
@@ -40,7 +44,8 @@ type Rd<P, R> = { access: 'read'; params: Ws & P; result: R; errors: string }
 export type SprintMethods = {
   'board.get': Rd<{ includeArchived?: boolean }, BoardView>
   'task.get': Rd<{ id: string }, Task>
-  'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string }, Task>
+  /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
+  'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
   'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
@@ -123,18 +128,20 @@ export function createMethods(deps: MethodDeps) {
       const includeArchived = read.bool(input, 'includeArchived')
       return includeArchived === undefined ? {} : { includeArchived }
     }, async (root, params) => {
-      const [rows, features, settings, running] = await Promise.all([
+      const [rows, features, settings, activity] = await Promise.all([
         engine.list(root, { includeArchived: params.includeArchived ?? false }),
         engine.features(root),
         engine.settings(root),
-        launcher.running(root),
+        launcher.activity(root),
       ])
       return {
         board: boardKey(root),
+        project: root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || root,
         lanes: LANES.map((lane) => ({ lane, title: LANE_TITLES[lane], tasks: rows.filter((row) => row.lane === lane) })),
         features,
         settings,
-        running,
+        running: activity.running,
+        working: activity.working,
         limitClis: deps.limits.supported(),
       }
     }),
@@ -143,7 +150,7 @@ export function createMethods(deps: MethodDeps) {
       engine.get(root, params.id),
     ),
 
-    'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model'], (input) => {
+    'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model', 'token'], (input) => {
       const result: Omit<SprintMethods['task.add']['params'], 'workspaceId'> = {
         title: read.text(input, 'title', { max: LIMITS.title, required: true, oneLine: true }) as string,
       }
@@ -157,6 +164,12 @@ export function createMethods(deps: MethodDeps) {
       if (lane) result.lane = lane
       if (cli) result.cli = cli
       if (model) result.model = model
+      if (input.token !== undefined) {
+        if (typeof input.token !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(input.token)) {
+          throw new read.InputError('"token" must be 1 to 40 letters, digits, "_" or "-".')
+        }
+        result.token = input.token
+      }
       return result
     }, (root, params) => {
       const { workspaceId: _ws, ...input } = params
