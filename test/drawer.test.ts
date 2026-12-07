@@ -253,6 +253,26 @@ test('task.detail names a pull request that closed without a merge, as the task 
   assert.deepEqual((answer.result as TaskDetail).closed, [url])
 })
 
+test('a linked pull request that closes while the drawer is open is drawn as closed', async () => {
+  const { engine, owner, view, settled, fake } = await open()
+  const url = 'https://github.com/example/app/pull/78'
+  await engine.add(ROOT, { title: 'A', lane: 'in_progress', links: [{ kind: 'pull_request', url }] }, owner)
+  await settled()
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'A' })
+  await view.settled()
+  assert.ok(view.find({ type: 'Icon', label: 'Open pull request' }))
+  const told = fake.emitted.filter((event) => event.topic === 'board.changed').length
+  fake.services.pullRequests.set({ url, state: 'closed' })
+  await settled()
+  await view.settled()
+  // Nothing on the board changed, but the worker told the panel to read again.
+  assert.equal(fake.emitted.filter((event) => event.topic === 'board.changed').length, told + 1)
+  assert.ok(view.find({ type: 'Icon', label: 'Closed pull request' }))
+  await view.unmount()
+})
+
 // --- The owner's actions ------------------------------------------------------------
 
 test('the drawer’s menu moves the task to another lane at once, and a card’s context menu does too', async () => {

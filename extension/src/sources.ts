@@ -28,6 +28,12 @@ export type PullRequestSource = {
   hold(urls: readonly string[]): void
   /** Hears each merge of a watched pull request. Returns the unsubscriber. */
   onMerged(listener: (merged: MergedPullRequest) => void): () => void
+  /**
+   * Hears a watched pull request close without a merge, or open again after
+   * it closed, by the address the board asked for, so that a task's detail
+   * can be read again. Returns the unsubscriber.
+   */
+  onClosedChanged(listener: (url: string) => void): () => void
   /** A task linked this pull request anew: one that closed is asked about again at the next call to `hold`. */
   relinked(url: string): void
   /** Whether BuildDog last said that this pull request closed without a merge, for the task's detail. */
@@ -69,7 +75,7 @@ export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known
 
 /** A pull request source that never reports a merge, for a BuildDog without the service. */
 export function silentPullRequests(): PullRequestSource {
-  return { hold: () => {}, onMerged: () => () => {}, relinked: () => {}, closed: () => false, close: () => {} }
+  return { hold: () => {}, onMerged: () => () => {}, onClosedChanged: () => () => {}, relinked: () => {}, closed: () => false, close: () => {} }
 }
 
 /** A limit source that knows no limits, for a BuildDog without the service. */
@@ -138,6 +144,7 @@ export function pullRequestsFrom(
   const unwatchable = new Set<string>()
   const said = new Set<string>()
   const listeners = new Set<(merged: MergedPullRequest) => void>()
+  const closedListeners = new Set<(url: string) => void>()
 
   const sayOnce = (message: string): void => {
     if (said.has(message)) return
@@ -156,10 +163,15 @@ export function pullRequestsFrom(
       sayOnce(`Sprint Engine could not stop watching a pull request: ${messageOf(error)}`)
     }
   }
+  const tellClosed = (url: string): void => {
+    for (const listener of [...closedListeners]) listener(url)
+  }
   const heard = (url: string, pullRequest: ModulePullRequest): void => {
     if (!held.has(url)) return
+    const wasClosed = closed.has(url)
     if (pullRequest.state === 'open') {
       closed.delete(url)
+      if (wasClosed) tellClosed(url)
       return
     }
     if (pullRequest.state === 'merged') {
@@ -170,6 +182,7 @@ export function pullRequestsFrom(
     }
     release(url)
     if (pullRequest.state === 'merged') tell(url)
+    else if (!wasClosed) tellClosed(url)
   }
   const noop = (): void => {}
 
@@ -227,6 +240,10 @@ export function pullRequestsFrom(
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    onClosedChanged(listener) {
+      closedListeners.add(listener)
+      return () => closedListeners.delete(listener)
+    },
     relinked(url) {
       closed.delete(url)
     },
@@ -236,6 +253,7 @@ export function pullRequestsFrom(
     close() {
       for (const url of [...held.keys()]) release(url)
       listeners.clear()
+      closedListeners.clear()
     },
   }
 }

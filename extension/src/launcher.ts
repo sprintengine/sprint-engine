@@ -802,6 +802,17 @@ export function createLauncher(deps: LauncherDeps) {
       enqueue({ kind: 'merged', url })
     },
 
+    /**
+     * A pull request closed without a merge, or opened again. Nothing on the
+     * board changes, but a task's detail shows the pull request's state, so
+     * each board that watches it tells its surfaces to read again.
+     */
+    pullRequestChanged(url: string): void {
+      for (const [root, wanted] of wantedBy) {
+        if (wanted.some((each) => each.url === url)) deps.emit('board.changed', { board: boardKey(root) })
+      }
+    },
+
     /** Waits for a chat the board is starting for this task. */
     async beforeTake(root: string, id: string): Promise<void> {
       await pending.get(`${root}\n${id}`)?.catch(() => {})
