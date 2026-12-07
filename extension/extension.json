@@ -9,6 +9,7 @@
   "tier": "worker",
   "name": "Sprint Engine",
   "description": "A task board with five lanes that agents keep up to date themselves, and that starts agents on the tasks you mark Ready.",
+  "license": "MIT",
   "permissions": [
     "tools:contribute",
     "storage:own",

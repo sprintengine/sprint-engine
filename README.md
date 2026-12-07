@@ -1,0 +1,222 @@
+# Sprint Engine
+
+Sprint Engine is a task board for BuildDog that agents keep up to date
+themselves. It has five lanes, and the features of the project are listed
+beside it with how far along each one is. Agents record their own work on it
+through tools that the extension gives them, and the board can start an agent
+on every task you mark Ready.
+
+It is deliberately small. There are no specifications, no architect, no roles,
+no breaking up of tasks and no gates. The agent that takes a task plans it,
+tests it and checks it by itself; the board only records what is being done,
+by whom, and what needs you.
+
+## The board
+
+A task has a title, which is the only thing it needs. It can also have a
+Markdown body, a feature, links (to a pull request, a mock-up, a chat or
+anything else), a log of notes that only grows, the chat that holds it, a
+start time, a CLI and model of its own, and a one-line question for you while
+it is in review. Tasks can be archived.
+
+The five lanes mean this:
+
+- **Triage** holds ideas that nobody has committed to yet. Agents add what
+  they notice here, and you decide on it.
+- **Ready** holds tasks that an agent may take. Only you put tasks here.
+- **In progress** holds tasks that a chat is working on. A task whose pull
+  request is open stays here.
+- **In review** holds only what you must look at. An agent puts a task here
+  and says in one line what it asks you.
+- **Done** is final. A task moves here by itself when its pull request
+  merges. A fix after Done is a new task.
+
+A feature is a named group of tasks. The board counts each feature's tasks in
+every lane, so a surface can draw its progress.
+
+## How agents record their work
+
+The extension gives every agent in BuildDog seven tools, and a skill that
+tells agents to record their work and how. Each call is linked to the chat
+that made it, from the call's own metadata, so an agent never has to say which
+project it means, and the chat that takes a task is recorded as its holder.
+
+| Tool | What it is for |
+| --- | --- |
+| `sprint_list` | Lists the board as short rows: id, title, lane, feature, holder and any question for you. It never returns bodies, so it is cheap. It takes `lane`, `feature`, `text` and `includeDone`, all optional. Done is left out unless asked for. |
+| `sprint_get` | Reads one task in full, with its body, links and log. It takes `id`. |
+| `sprint_add` | Records a task. It takes `title`, and optionally `body`, `feature`, `lane` and `links`. An agent adds to Triage, or to In progress when it is doing the work itself, and then its chat holds the task. Agents cannot add to Ready. |
+| `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the next Ready task in your order. Taking is atomic: two agents can never hold one task. |
+| `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. |
+| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. |
+| `sprint_review` | Moves a task to In review with a one-line question for you. It takes `id` and `request`. Only the chat that holds the task can do this. |
+
+Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.
+
+Every argument is checked. A call with a missing or wrong argument, or one the
+tool does not take, is answered with a sentence that says what to change.
+
+## Ready starts agents
+
+The board has a setting, off by default, that lets agents pick up Ready tasks.
+When it is on and a task enters Ready, the board starts a chat for it in a
+fresh worktree, on the task's own CLI and model, or the board's, or else
+BuildDog's default. The chat's first message tells the agent to take that task
+with `sprint_take` and work it. The task's body reaches the agent as the
+answer of that tool, not as part of the instructions.
+
+At most a set number of these chats work at once; the default is three. The
+other Ready tasks wait, in your order, and start as the board's chats finish
+their turns. A chat counts while it is starting, working or waiting for an
+approval.
+
+A task can wait for a start time. The board makes a one-time scheduled agent
+for it, so the task starts at its time even if BuildDog was closed in
+between. A start time needs a CLI, because a scheduled agent must name one. A
+start time is your explicit wish for that task, so it starts even when the
+board does not pick up Ready tasks by itself, and even when the board is at its
+number of agents.
+
+When the board cannot start a chat, it says why in the task's log and does not
+try again until you move the task to Ready once more.
+
+## Plan limits
+
+Plan limits run out: a session window, a weekly window, sometimes one model
+metered on its own. The board never starts a chat on a CLI and model whose
+limit is reached. The task stays in Ready and records until when it waits, so
+a card can show the reset time. Two minutes after the reset, if the limit has
+lifted, it starts by itself, still within the number of agents at once.
+
+You can also set a task to start when the limit resets, even when the limit
+is not reached yet, to spend what is left of the current window on other
+work. This choice is offered only for the CLIs whose limits BuildDog reports;
+today those are Claude Code and Codex.
+
+A chat that meets its limit while it is working is resumed by BuildDog itself
+after the reset. The board only marks its task as waiting, with the reset
+time when it is known.
+
+The board checks for resets when BuildDog starts and every minute after that,
+so a reset that passed while BuildDog was closed is caught as soon as it
+opens. It does not use a scheduled agent for this, because a scheduled agent
+would start its chat whether or not a place is free and whether or not the
+limit really lifted.
+
+## Sending a task back
+
+When you send a task back from review with a note, the note is added to the
+task's log and the task goes back to In progress. If the board started the
+chat that holds the task, the note is also sent to that chat as a new message.
+BuildDog lets an extension send messages only to chats it started, so a task
+that one of your own chats took gets the note in its log only; the agent reads
+it the next time it calls `sprint_get`, which the skill tells it to do. A task
+that no chat holds goes back to Ready.
+
+## Done on merge
+
+When an agent links a pull request, the board asks BuildDog to watch it. When
+BuildDog says it merged, every task that links it moves to Done, and the log
+says so.
+
+## Where the board is kept
+
+Each project has its own board, in the extension's storage for that project.
+BuildDog keeps that storage outside the project's folder, so it never shows in
+`git status`. A chat working in a worktree reaches the same board as your own
+checkout.
+
+Each task is one stored value, and so is each feature. Beside them an index
+keeps one short row per task, so listing the board reads one value and never a
+task's body. A lost index is rebuilt from the tasks.
+
+## How a take stays atomic
+
+BuildDog runs one worker process for the extension, but it hands that process
+each call as it arrives, so two agents calling `sprint_take` at the same
+moment run side by side. Every change to a board therefore runs under a lock
+that belongs to that board, inside the worker: the change reads the task,
+decides, writes the task and the index, and only then lets the next change to
+that board begin. The second of two takes reads the task after the first one
+saved its holder, and is refused. A chat the board is starting for a task is
+recorded under the same lock, and a take that names that task waits for it.
+
+The guarantee holds within one running BuildDog. Two BuildDog apps running at
+once against one project would each run a worker, and the storage service
+offers no conditional write that could settle a race between them.
+
+## The worker runs in the background
+
+The board has to hear things that no tool call carries: one of its chats
+finishing a turn, which frees a place for the next Ready task; a pull request
+merging; a plan limit resetting. An on-demand worker is stopped after five idle
+minutes, and its listeners stop with it. The other way to hear chats finish is
+an event that needs permission to read every chat on the machine. A background
+worker needs no more than the chats it started.
+
+## Permissions
+
+| Permission | Why the board needs it |
+| --- | --- |
+| `tools:contribute` | To give agents the seven `sprint_*` tools. |
+| `storage:own` | To keep each project's board in the extension's own storage. |
+| `workspace:read` | To find the project of the workspace a call comes from, and a workspace to start chats in. |
+| `conversation:own` | To start chats for Ready tasks, send them your notes, and see whether they are still working. |
+| `schedules:own` | To start a task at its start time through a one-time scheduled agent. |
+
+It asks for nothing else. It never reads your own chats, and it never runs
+agents with looser permissions than you chose.
+
+## For a surface
+
+The board is drawn by a surface that calls the worker's methods. Each method
+takes the `workspaceId` the surface is open in:
+
+- `board.get` (read) answers the lanes with their tasks, the features with
+  their counts per lane, the settings, how many chats are working, and which
+  CLIs may wait for a limit to reset.
+- `task.get` (read), `task.add`, `task.edit`, `task.move` (with a lane and a
+  place in it), `task.archive`, `task.note`, `task.link`, `task.send-back`,
+  `task.set-start` (a time, the limit's reset, or none) and `task.set-agent`
+  (a CLI and model).
+- `feature.list` (read), `feature.add` and `feature.edit`.
+- `settings.get` (read) and `settings.set`.
+
+The worker pushes `board.changed` with the board's short name after every
+change, and the surface reads the board again. The types of every method are
+in `extension/src/methods.ts` as `SprintMethods`.
+
+The extension ships a deliberately plain panel that lists the board, so that
+it can be loaded and watched. The real board will be drawn with BuildDog's own
+components.
+
+## Waiting on the SDK
+
+- **Pull request merges.** The board talks to a small interface of its own,
+  `PullRequestSource`, in `extension/src/sources.ts`. Until BuildDog's
+  extension SDK has the service, a stand-in reports no merges. The one place
+  to wire the real service is marked in that file.
+- **Plan limits.** The same file has `LimitSource`, with a stand-in that knows
+  no limits, so nothing waits until the real service is wired in the same
+  place.
+- **The board surface.** It will be drawn with the SDK's board, lane, card,
+  agent icon, progress bar and agent and model picker components.
+
+## Working on it
+
+The SDK is not on npm yet, so the repository carries a packed copy in
+`vendor/`, and `package.json` depends on that file.
+
+```sh
+npm install
+npm run check   # typecheck, lint, tests, then the SDK's check of the extension
+npm run dev     # load the extension into the BuildDog on this machine, and reload on save
+```
+
+The tests run against the SDK's fake host, which keeps BuildDog's rules for
+permissions, storage, chats and scheduled agents.
+
+## Licence
+
+MIT, the same licence as BuildDog's extension SDK, so that code moves freely
+between the two. See `LICENSE`.

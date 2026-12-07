@@ -1,24 +1,29 @@
 # Sprint Engine
 
-Started from the **MCP tools** template. Replace this page with what the
-extension is for: the person it helps, what they do with it, and what "working"
-looks like. The agent building it reads this first.
-
-To see it in BuildDog as it is now: `npm install`, then `npm run dev`. That
-loads `extension/` into the running BuildDog, with no build step, and reloads it
-on every save; approve it once in Settings → Extensions.
+A task board for BuildDog that agents keep up to date themselves. The README
+explains the board, the tools and the permissions; this page is the short
+brief for an agent that works on the extension.
 
 ## What it does
 
--
+- Five lanes: Triage, Ready, In progress, In review and Done. Features are
+  listed beside the board with their counts per lane.
+- Agents record their own work with seven `sprint_*` MCP tools, and a skill
+  tells them when to use each one.
+- When the board's setting is on, a task that enters Ready starts a chat for
+  it, within a limit of agents at once. Start times use one-time scheduled
+  agents. Tasks wait for plan limits to reset.
+- Sending a task back from review sends the owner's note to the chat.
+- A task moves to Done when its pull request merges.
 
 ## What it needs from BuildDog
 
-- Which surface: a panel, a door on the Extensions page, a top bar button, a
-  command, a Backlog or Files action, an MCP tool, a scheduled agent, a chat it
-  starts?
-- Which permissions, and why each one (they are shown to whoever installs it).
+- The worker tier, running in the background, with MCP tools and a skill.
+- `tools:contribute`, `storage:own`, `workspace:read`, `conversation:own` and
+  `schedules:own`. The README says why each one is needed.
 
 ## Out of scope
 
--
+- Specifications, roles, gates and breaking up tasks.
+- The board's real surface, which waits on the SDK's board components. A
+  plain panel stands in for it.
