@@ -49,7 +49,7 @@ project it means, and the chat that takes a task is recorded as its holder.
 | `sprint_add` | Records a task. It takes `title`, and optionally `body`, `feature`, `lane` and `links`. An agent adds to Triage, or to In progress when it is doing the work itself, and then its chat holds the task. Agents cannot add to Ready. |
 | `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the next Ready task in your order. Taking is atomic: two agents can never hold one task. |
 | `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. |
-| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. On a task that another chat holds, it is refused; a note is the way to add to it. It takes http and https addresses only. The chat that holds a task is recorded from the call itself. |
+| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. It is refused on a task that another chat holds. Addresses of the app's own chats are refused, because the holder is recorded from the call. |
 | `sprint_review` | Moves a task to In review with a one-line question for you. It takes `id` and `request`. Only the chat that holds the task can do this. |
 
 Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.
@@ -70,14 +70,16 @@ an agent's, whatever its chat is called.
 The board has a setting, off by default, that lets agents pick up Ready tasks.
 When it is on and a task enters Ready, the board starts a chat for it in a
 fresh worktree, on the task's own CLI and model, or else the board's. The
-board checks that CLI's plan limit before it starts a chat, so it needs to
-know the CLI: pick-up can be turned on only once the board has a default CLI,
+chat's first message tells the agent to take that task with `sprint_take` and
+work it. The task's body reaches the agent as the answer of that tool, not as
+part of the instructions.
+
+The board checks a CLI's plan limit before it starts a chat, so it needs to
+know the CLI. Pick-up can be turned on only once the board has a default CLI,
 and a task that names no CLI on a board without one is not started. Its log
-says why. A BuildDog too old to start a chat in a worktree of its own
-would start every chat in the same checkout, so on such a BuildDog the board
-starts no chats by itself and says so on the task. The chat's first message tells the agent to take that task
-with `sprint_take` and work it. The task's body reaches the agent as the
-answer of that tool, not as part of the instructions.
+says why. A BuildDog that is too old to start a chat in a worktree of its own
+would start every chat in the same checkout. On such a BuildDog, the board
+starts no chats by itself and says so on the task.
 
 At most a set number of these chats work at once; the default is three. The
 other Ready tasks wait, in your order, and start as the board's chats finish
@@ -87,8 +89,9 @@ approval.
 A task can wait for a start time. It stays in Ready until then, and no agent
 can take it early. When its time comes, it starts like any other Ready task:
 within the number of agents at once, and not while its CLI is at its plan
-limit. A start can be set only when the task or the board names a CLI. A start time is your explicit wish for that task, so it starts even
-when the board does not pick up Ready tasks by itself.
+limit. A start can be set only when the task or the board names a CLI. A
+start time is your explicit wish for that task, so it starts even when the
+board does not pick up Ready tasks by itself.
 
 When the board cannot start a chat, it says why in the task's log and does not
 try again until you move the task out of Ready and back. It also tries again
@@ -143,8 +146,9 @@ When an agent links a pull request, the board asks BuildDog to watch it. When
 BuildDog says it merged, every task that links it moves to Done, and the log
 says so. When BuildDog starts, the board watches the pull request of every
 task that is not Done again, and asks where each one stands, so a pull request
-that merged while BuildDog was closed is caught up then. A merge moves a task only once. If you move a task out of Done after
-its pull request merged, the board leaves it where you put it.
+that merged while BuildDog was closed is caught up then. A merge moves a task
+only once. If you move a task out of Done after its pull request merged, the
+board leaves it where you put it.
 
 ## Where the board is kept
 

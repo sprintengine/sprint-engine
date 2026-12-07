@@ -646,7 +646,6 @@ export function createEngine(deps: EngineDeps) {
         if (existing) {
           existing.kind = link.kind
           if (link.title) existing.title = link.title
-          checkLinks(task.links)
         } else {
           const added: Link = { kind: link.kind, url: link.url.trim(), addedAt: deps.now() }
           if (link.title) added.title = link.title
