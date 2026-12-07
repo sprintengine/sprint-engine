@@ -736,8 +736,30 @@ export function createEngine(deps: EngineDeps) {
         else delete task.cli
         if (model) task.model = model
         else delete task.model
+        // A launch that failed may work on the CLI that was just chosen.
+        if (cli && task.launch?.failed) delete task.launch
         await save(store, index, commits, before, task)
         return task
+      })
+    },
+
+    /**
+     * Clears every failed launch on the board, so that those tasks are tried
+     * again. It runs when the board's CLI is set and when the worker starts,
+     * because the cause of a failure (no CLI, or a BuildDog too old for
+     * worktrees) can have changed since.
+     */
+    async clearFailedLaunches(root: string): Promise<void> {
+      const failed = (await this.readIndex(root)).rows.filter((row) => row.lane === 'ready' && row.launch?.failed !== undefined)
+      if (failed.length === 0) return
+      await change(root, async (store, index, commits) => {
+        for (const row of failed) {
+          const task = await loadTask(store, index, row.id)
+          if (!task.launch?.failed) continue
+          const before = structuredClone(task)
+          delete task.launch
+          await save(store, index, commits, before, task)
+        }
       })
     },
 
@@ -874,6 +896,12 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async setSettings(root: string, patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
+      const settings = await this.writeSettings(root, patch)
+      if (patch.cli) await this.clearFailedLaunches(root)
+      return settings
+    },
+
+    async writeSettings(root: string, patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
       return lock(root, async () => {
         const store = storeFor(root)
         const settings = await store.readSettings()

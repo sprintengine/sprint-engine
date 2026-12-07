@@ -160,6 +160,9 @@ export function createLauncher(deps: LauncherDeps) {
   // meantime is recorded now.
 
   const catchUp = async (root: string): Promise<void> => {
+    // A launch refused before the app closed may work now: an update can have
+    // brought worktree support, or the owner can have chosen a CLI.
+    await engine.clearFailedLaunches(root)
     const index = await engine.readIndex(root)
     for (const row of index.rows) {
       if (row.lane === 'done') continue

@@ -87,11 +87,13 @@ approval.
 A task can wait for a start time. It stays in Ready until then, and no agent
 can take it early. When its time comes, it starts like any other Ready task:
 within the number of agents at once, and not while its CLI is at its plan
-limit. It needs no CLI of its own when the board has a default. A start time is your explicit wish for that task, so it starts even
+limit. A start can be set only when the task or the board names a CLI. A start time is your explicit wish for that task, so it starts even
 when the board does not pick up Ready tasks by itself.
 
 When the board cannot start a chat, it says why in the task's log and does not
-try again until you move the task out of Ready and back.
+try again until you move the task out of Ready and back. It also tries again
+when you choose a CLI for the task or for the board, and when BuildDog starts,
+because the cause may have gone away by then.
 
 When you move a task back to Ready or Triage, or archive it, while a chat that
 the board started holds it, the board stops that chat, even when it is idle

@@ -102,6 +102,18 @@ test('the owner can delete an archived task for good, and only an archived one',
   assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t2'])
 })
 
+test('a start is refused while no CLI can be found for the task', async () => {
+  const { fake } = await setup({ boardCli: null })
+  await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
+  for (const start of [{ kind: 'at', at: Date.UTC(2026, 11, 8, 6, 30) }, { kind: 'reset' }]) {
+    const answer = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start })
+    assert.equal(!answer.ok && answer.code, 'invalid')
+    assert.match(!answer.ok ? answer.message : '', /Choose a CLI for this task, or a default CLI for the board/)
+  }
+  await fake.methods.operate('task.set-agent', { ...ws, id: 't1', cli: 'codex', model: null })
+  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at: Date.UTC(2026, 11, 8, 6, 30) } })).ok)
+})
+
 test('turning pick-up on starts the tasks already in Ready', async () => {
   const { fake, settled, chats } = await setup()
   await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })

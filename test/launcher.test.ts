@@ -338,6 +338,43 @@ test('on a BuildDog that cannot start a chat in a worktree, the board starts non
   assert.match((await engine.get(ROOT, 't1')).log.at(-1)?.text ?? '', /too old to start a chat in a worktree/)
 })
 
+test('a launch refused for want of a CLI is tried again once a CLI is chosen', async () => {
+  const { engine, owner, settled, chats, now, advance, worker } = await setup({ boardCli: null })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
+  for (const id of ['t1', 't2']) await engine.setStart(ROOT, id, { kind: 'at', at: now() + 60_000 })
+  advance(61_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 0)
+  assert.ok((await engine.get(ROOT, 't1')).launch?.failed)
+
+  // The task's own CLI clears its refusal at once.
+  await engine.setAgent(ROOT, 't1', 'codex', null)
+  await settled()
+  assert.equal(chats().length, 1)
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+
+  // The board's CLI clears the refusals of every task.
+  await engine.setSettings(ROOT, { cli: 'claude-code' })
+  worker.launcher.pump(ROOT)
+  await settled()
+  assert.equal(chats().length, 2)
+})
+
+test('a launch refused on an old BuildDog is tried again when the app starts after an update', async () => {
+  const capabilities = ['conversations', 'conversation-controls', 'conversation-streams', 'storage', 'mcp-tools', 'mcp-verified-identity', 'workspace-git-info', 'events']
+  const first = await setup({ capabilities })
+  await first.engine.setSettings(ROOT, { pickUpReady: true })
+  await first.engine.add(ROOT, { title: 'A', lane: 'ready' }, first.owner)
+  await first.settled()
+  assert.ok((await first.engine.get(ROOT, 't1')).launch?.failed)
+  const next = await reopen(first, 60_000)
+  await next.settled()
+  assert.equal(next.chats().length, 1)
+  assert.equal((await next.engine.get(ROOT, 't1')).lane, 'in_progress')
+})
+
 test('pick-up cannot be turned on without a default CLI', async () => {
   const { engine } = await setup({ boardCli: null })
   await assert.rejects(engine.setSettings(ROOT, { pickUpReady: true }), /Choose a default CLI for the board/)

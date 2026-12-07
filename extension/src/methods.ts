@@ -229,8 +229,10 @@ export function createMethods(deps: MethodDeps) {
       const [task, settings] = await Promise.all([engine.get(root, params.id), engine.settings(root)])
       const cli = task.cli ?? settings.cli
       const model = task.model ?? settings.model
+      // The board starts a task at its time only on a CLI whose limit it can check.
+      if (!cli) throw new OpError('invalid', 'Choose a CLI for this task, or a default CLI for the board, before you give it a start.')
       if (start.kind === 'at') return engine.setStart(root, params.id, { kind: 'at', at: start.at })
-      if (!cli || !deps.limits.current(cli, model).known) {
+      if (!deps.limits.current(cli, model).known) {
         throw new OpError('invalid', 'BuildDog does not report a plan limit for this task’s CLI, so it cannot wait for the limit to reset.')
       }
       const resetsAt = deps.limits.current(cli, model).resetsAt
