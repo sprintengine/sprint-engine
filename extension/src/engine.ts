@@ -6,7 +6,7 @@
 // atomic: two agents can call it at the same moment, but the second one reads
 // the task only after the first one's holder is saved, and is refused.
 //
-// The engine itself never starts chats or schedules. It reports each change
+// The engine itself never starts chats. It reports each change
 // it made (`committed`), and the launcher reacts to them.
 
 import { notFound, OpError } from './errors'
@@ -503,25 +503,8 @@ export function createEngine(deps: EngineDeps) {
         const task = await loadTask(store, index, id)
         if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done.`)
         const before = structuredClone(task)
-        // A new rule never keeps the old schedule: the launcher removes the
-        // old one-time scheduled agent and makes one for the new time.
         if (start === null) delete task.start
         else task.start = start.kind === 'at' ? { kind: 'at', at: start.at } : { kind: 'reset', after: start.after }
-        await save(store, index, commits, before, task)
-        return task
-      })
-    },
-
-    /** Records the one-time scheduled agent that starts a task at its time. */
-    async setScheduleId(root: string, id: string, at: number, scheduleId: string | undefined) {
-      return change(root, async (store, index, commits) => {
-        const task = await loadTask(store, index, id)
-        // Only for the time the schedule was made for: a rule changed since
-        // then is the launcher's to schedule again.
-        if (task.start?.kind !== 'at' || task.start.at !== at) return null
-        if (task.start.scheduleId === scheduleId) return task
-        const before = structuredClone(task)
-        task.start = scheduleId ? { kind: 'at', at, scheduleId } : { kind: 'at', at }
         await save(store, index, commits, before, task)
         return task
       })

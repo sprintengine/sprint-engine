@@ -43,8 +43,8 @@ export type Holder = {
   cliId?: string
   model?: string
   /**
-   * True when the extension started this chat (directly or through a
-   * scheduled agent), so it can send the chat messages. A chat the extension
+   * True when the extension started this chat, so it can send the chat
+   * messages. A chat the extension
    * did not start can hold a task, but only reads notes on its own.
    */
   ownChat: boolean
@@ -53,10 +53,10 @@ export type Holder = {
 
 /**
  * When a Ready task may start. Absent means "with the next free agent".
- * `at` waits for a moment, through a one-time scheduled agent. `reset` waits
+ * `at` waits for a moment. `reset` waits
  * for the plan limit of the task's CLI and model to reset after `after`.
  */
-export type StartRule = { kind: 'at'; at: number; scheduleId?: string } | { kind: 'reset'; after: number }
+export type StartRule = { kind: 'at'; at: number } | { kind: 'reset'; after: number }
 
 /** Why a task is waiting on a plan limit, and until when (null when unknown). */
 export type LimitWait = {

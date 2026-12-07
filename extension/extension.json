@@ -14,8 +14,7 @@
     "tools:contribute",
     "storage:own",
     "workspace:read",
-    "conversation:own",
-    "schedules:own"
+    "conversation:own"
   ],
   "main": "src/main.ts",
   "background": true,

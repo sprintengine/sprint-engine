@@ -1,5 +1,5 @@
 // What the board does by itself: it starts chats for Ready tasks, keeps to
-// the number of agents at once, schedules tasks that wait for a start time,
+// the number of agents at once, starts tasks that wait for a start time,
 // sends the owner's notes back to chats, and moves a task to Done when its
 // pull request merges.
 //
@@ -14,8 +14,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import type {
   ModuleConversationService,
   ModuleConversationStatus,
-  ModuleScheduledAgentsService,
-  ScheduledAgentDraft,
 } from '@builddog/extension-sdk'
 
 import type { Boards } from './boards'
@@ -31,14 +29,11 @@ export type LauncherDeps = {
   engine: Engine
   boards: Boards
   chats: ModuleConversationService | null
-  schedules: ModuleScheduledAgentsService | null
   pullRequests: PullRequestSource
   limits: LimitSource
   now: () => number
   emit: (topic: string, payload: unknown) => void
   log: (message: string) => void
-  /** The zone a scheduled agent's cron is read in. */
-  timezone: string
 }
 
 export type SendBackResult = { task: Task; delivered: boolean; reason?: string }
@@ -46,7 +41,6 @@ export type SendBackResult = { task: Task; delivered: boolean; reason?: string }
 type Job =
   | { kind: 'pump'; root: string }
   | { kind: 'pump-all' }
-  | { kind: 'schedule'; commit: Commit }
   | { kind: 'merged'; url: string }
 
 /**
@@ -60,20 +54,6 @@ export function boardKey(root: string): string {
   return createHash('sha256').update(root).digest('hex').slice(0, 12)
 }
 
-/** The five-field cron that names the minute of `at` in `timezone`. */
-export function cronAt(at: number, timezone: string): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    minute: 'numeric',
-    hour: 'numeric',
-    day: 'numeric',
-    month: 'numeric',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(at))
-  const part = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0)
-  return `${part('minute')} ${part('hour')} ${part('day')} ${part('month')} *`
-}
-
 // Whether a change touched anything the launcher acts on, as opposed to its
 // own bookkeeping (a launch mark, a limit wait) or a note.
 function matters(before: Task | null, after: Task): boolean {
@@ -82,12 +62,8 @@ function matters(before: Task | null, after: Task): boolean {
   return JSON.stringify(pick(before)) !== JSON.stringify(pick(after))
 }
 
-const startAt = (task: Task | null): number | undefined => (task?.start?.kind === 'at' ? task.start.at : undefined)
-const scheduleOf = (task: Task | null): string | undefined =>
-  task?.start?.kind === 'at' ? task.start.scheduleId : undefined
-
 export function createLauncher(deps: LauncherDeps) {
-  const { engine, boards, chats, schedules } = deps
+  const { engine, boards, chats } = deps
   const queue: Job[] = []
   const pending = new Map<string, Promise<void>>()
   let busy = false
@@ -141,7 +117,6 @@ export function createLauncher(deps: LauncherDeps) {
       for (const root of await boards.all()) await pump(root)
       return
     }
-    if (job.kind === 'schedule') return syncSchedule(job.commit)
     for (const root of await boards.all()) await engine.markMerged(root, job.url)
   }
 
@@ -170,25 +145,27 @@ export function createLauncher(deps: LauncherDeps) {
     index.rows
       .filter((row) => row.lane === 'ready' && !row.archived && !row.holder)
       .filter((row) => !launchIsActive(row, now) && !row.launch?.failed)
-      // A task with a start time and a schedule is started by its schedule.
-      .filter((row) => !(row.start?.kind === 'at' && row.start.scheduleId))
       .filter((row) => startIsDue(row.start, now))
       // A start rule is the owner's explicit wish for that task, so it holds
       // even when the board does not pick up Ready tasks by itself.
       .filter((row) => settings.pickUpReady || row.start !== undefined)
       .sort((a, b) => a.order - b.order)
 
-  // --- Plan limits ----------------------------------------------------------
+  // --- Start times and plan limits ------------------------------------------
   //
-  // The board never starts a chat on a CLI and model whose limit is reached.
-  // The task stays in Ready with `limitWait` saying until when, and starts
-  // once the reset has passed by RESET_MARGIN_MS and the limit is lifted,
-  // still within the number of agents at once. The worker hears limit changes
-  // and checks every minute; because it runs in the background, it starts
-  // with the app and checks at once, so a reset that passed while the app was
-  // closed is caught at start-up. A one-time scheduled agent per waiting task
-  // was the other choice, but it would start its chat whether or not a place
+  // A task that waits, for its start time or for a plan limit to reset, is
+  // started by the same check as every other Ready task: through the locked
+  // launch, within the number of agents at once, and never on a CLI and model
+  // whose limit is reached. The worker runs that check when it hears a change
+  // and every minute. It runs in the background, so it starts with the app
+  // and checks at once: a time or a reset that passed while the app was
+  // closed is caught as soon as it opens. A one-time scheduled agent would
+  // survive a closed app too, but it starts its chat whether or not a place
   // is free and whether or not the limit really lifted.
+  //
+  // A task held by a limit stays in Ready with `limitWait` saying until when,
+  // and starts once the reset has passed by RESET_MARGIN_MS and the limit is
+  // lifted.
 
   const limitOf = (cli: string | undefined, model: string | undefined): LimitState =>
     cli ? deps.limits.current(cli, model) : UNKNOWN_LIMIT
@@ -290,59 +267,6 @@ export function createLauncher(deps: LauncherDeps) {
     return true
   }
 
-  // --- Start times: one-time scheduled agents --------------------------------
-
-  const syncSchedule = async (commit: Commit): Promise<void> => {
-    if (!schedules) return
-    const { root, before, after } = commit
-    const old = scheduleOf(before)
-    if (old && old !== scheduleOf(after)) await schedules.remove(old)
-    const task = await engine.get(root, after.id)
-    const at = startAt(task)
-    const scheduleId = scheduleOf(task)
-    const wanted = at !== undefined && at > deps.now() && task.lane === 'ready' && !task.archived && !task.holder
-    if (!wanted) {
-      if (scheduleId && at !== undefined) {
-        await schedules.remove(scheduleId)
-        await engine.setScheduleId(root, task.id, at, undefined)
-      }
-      return
-    }
-    if (scheduleId || at === undefined) return
-    const settings = await engine.settings(root)
-    const cli = task.cli ?? settings.cli
-    if (!cli) {
-      await engine.note(
-        root,
-        task.id,
-        'Sprint Engine could not schedule this task because no CLI is chosen for it or for the board. It starts with the next free agent once its time comes, while BuildDog is open.',
-        { kind: 'engine' },
-      )
-      return
-    }
-    const draft: ScheduledAgentDraft = {
-      name: chatName(task),
-      tag: `${boardKey(root)}:${task.id}`,
-      prompt: takePrompt(task),
-      schedule: { cron: cronAt(at, deps.timezone), timezone: deps.timezone, once: at },
-      folderPath: root,
-      hostId: null,
-      cli,
-      cliModel: task.model ?? settings.model ?? null,
-      permissionPreset: null,
-      skills: [],
-      mcpServers: [],
-      worktree: { name: `sprint-${task.id}` },
-    }
-    const created = await schedules.create(draft)
-    if (!created.ok) {
-      await engine.note(root, task.id, `Sprint Engine could not schedule this task: ${created.message}`, { kind: 'engine' })
-      return
-    }
-    const recorded = await engine.setScheduleId(root, task.id, at, created.agent.id)
-    if (!recorded) await schedules.remove(created.agent.id)
-  }
-
   return {
     /** Starts the queue and the board's listeners. Call it once, from `activate`. */
     start(): void {
@@ -376,8 +300,6 @@ export function createLauncher(deps: LauncherDeps) {
           if (before?.links.some((known) => known.url === link.url && known.kind === 'pull_request')) continue
           deps.pullRequests.watch(link.url, after.holder?.workspaceId)
         }
-        const timed = startAt(before) !== undefined || startAt(after) !== undefined
-        if (timed && (matters(before, after) || scheduleOf(before) !== scheduleOf(after))) enqueue({ kind: 'schedule', commit })
         if (matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')) {
           enqueue({ kind: 'pump', root: commit.root })
         }
@@ -395,7 +317,7 @@ export function createLauncher(deps: LauncherDeps) {
       enqueue({ kind: 'pump-all' })
     },
 
-    /** The regular check: start times without a schedule, limit resets, and tasks that may start now. */
+    /** The regular check: start times, limit resets, and tasks that may start now. */
     tick(): void {
       enqueue({ kind: 'pump-all' })
     },

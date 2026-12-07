@@ -1,11 +1,16 @@
 // What the board does by itself: it starts chats for Ready tasks, keeps to the
-// number of agents at once, waits for start times through one-time scheduled
-// agents, and sends the owner's notes back to chats.
+// number of agents at once, waits for start times, and sends the owner's notes
+// back to chats.
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { createFakeMainHost } from '@builddog/extension-sdk/testing'
+
+import { createWorker } from '../extension/src/main'
+import { fakeLimits, fakePullRequests } from './doubles'
 import { asChat, ROOT, setup, textOf } from './harness'
+import { manifest } from './manifest'
 
 test('with pick-up off, a Ready task waits for an agent to take it', async () => {
   const { engine, owner, settled, chats } = await setup()
@@ -102,76 +107,118 @@ test('a chat that cannot be started is said on the task, and not tried again unt
   assert.equal(chats().length, 1)
 })
 
-test('a task with a start time waits for its one-time scheduled agent', async () => {
-  const { engine, owner, settled, chats, fake, now } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+test('a task with a start time waits for it, then starts at the next check, even with pick-up off', async () => {
+  const { engine, owner, settled, chats, fake, now, advance, worker } = await setup()
   await engine.add(ROOT, { title: 'Nightly clean-up', lane: 'triage' }, owner)
   const at = now() + 3 * 3_600_000
   await engine.setStart(ROOT, 't1', { kind: 'at', at })
   await engine.move(ROOT, 't1', 'ready', 0, owner)
   await settled()
-
   assert.equal(chats().length, 0, 'nothing starts before the time')
-  const [schedule] = fake.services.scheduledAgents.all()
-  assert.ok(schedule)
-  assert.equal(schedule.schedule.once, at)
-  assert.equal(schedule.schedule.cron, '0 12 7 12 *')
-  assert.equal(schedule.folderPath, ROOT)
-  assert.equal(schedule.cli, 'claude-code')
-  assert.deepEqual(schedule.worktree, { name: 'sprint-t1' })
-  assert.match(schedule.prompt, /sprint_take tool with id "t1"/)
-  const task = await engine.get(ROOT, 't1')
-  assert.equal(task.start?.kind === 'at' && task.start.scheduleId, schedule.id)
+  assert.equal(fake.services.scheduledAgents.all().length, 0, 'no scheduled agent is made')
 
-  // The time comes (the app may have been closed in between): the schedule
-  // starts a chat of the extension's own, which takes the task.
-  const run = fake.services.scheduledAgents.fire(schedule.id)
-  assert.ok(run.ok && run.agentId)
-  const result = await fake.tools.call('sprint_take', { id: 't1' }, asChat({ workspaceId: run.workspaceId, agentId: run.agentId as string }))
-  assert.match(textOf(result), /This chat now holds t1/)
-  await settled()
-  const held = await engine.get(ROOT, 't1')
-  assert.equal(held.holder?.ownChat, true, 'a scheduled run’s chat is the extension’s own')
-  assert.equal(held.start, undefined)
-  assert.equal(chats().length, 1, 'the board did not start a second chat for it')
-})
+  // An agent asking for the next task does not get it early either.
+  const next = await fake.tools.call('sprint_take', {}, asChat({ workspaceId: 'ws-app', agentId: 'other' }))
+  assert.equal(next.structuredContent?.task, null)
 
-test('changing a start time replaces its schedule, and leaving Ready removes it', async () => {
-  const { engine, owner, settled, fake, now } = await setup()
-  await engine.setSettings(ROOT, { cli: 'claude-code' })
-  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
-  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 3_600_000 })
-  await settled()
-  const first = fake.services.scheduledAgents.all()[0]?.id
-  assert.ok(first)
-  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 7_200_000 })
-  await settled()
-  const all = fake.services.scheduledAgents.all()
-  assert.equal(all.length, 1)
-  assert.notEqual(all[0]?.id, first)
-  assert.equal(all[0]?.schedule.once, now() + 7_200_000)
-
-  await engine.move(ROOT, 't1', 'triage', 0, owner)
-  await settled()
-  assert.equal(fake.services.scheduledAgents.all().length, 0)
-  const task = await engine.get(ROOT, 't1')
-  assert.equal(task.start?.kind === 'at' && task.start.scheduleId, undefined)
-})
-
-test('a start time with no CLI chosen is said on the task, and the task starts once its time has come', async () => {
-  const { engine, owner, settled, fake, chats, now, advance, worker } = await setup()
-  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
-  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 60_000 })
-  await settled()
-  assert.equal(fake.services.scheduledAgents.all().length, 0)
-  assert.match((await engine.get(ROOT, 't1')).log.at(-1)?.text ?? '', /no CLI is chosen/)
+  advance(3 * 3_600_000 - 1)
   worker.launcher.tick()
   await settled()
   assert.equal(chats().length, 0)
+
+  // The time passes, perhaps while the app was closed: the next check, which
+  // also runs when the worker starts with the app, starts it.
+  advance(1)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 1)
+  const held = await engine.get(ROOT, 't1')
+  assert.equal(held.lane, 'in_progress')
+  assert.equal(held.holder?.ownChat, true)
+  assert.equal(held.start, undefined)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 1, 'it starts once')
+})
+
+test('a task whose time has come waits for a free place like any other', async () => {
+  const { engine, owner, settled, chats, fake, now, advance, worker } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })
+  await engine.add(ROOT, { title: 'Busy', lane: 'ready' }, owner)
+  await settled()
+  assert.equal(chats().length, 1)
+  await engine.add(ROOT, { title: 'Timed' }, owner)
+  await engine.setStart(ROOT, 't2', { kind: 'at', at: now() + 60_000 })
+  await engine.move(ROOT, 't2', 'ready', 0, owner)
   advance(61_000)
   worker.launcher.tick()
   await settled()
-  assert.equal(chats().length, 1, 'a start time holds even with pick-up off')
+  assert.equal(chats().length, 1, 'the one place is taken')
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'ready')
+
+  const first = chats()[0]?.summary
+  assert.ok(first)
+  fake.services.conversations.emitEvent(first, { type: 'turn_started' })
+  fake.services.conversations.emitEvent(first, { type: 'turn_completed', payload: { text: 'Done.' } })
+  await settled()
+  assert.equal(chats().length, 2)
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'in_progress')
+})
+
+test('a task whose time has come waits for its CLI’s plan limit to reset', async () => {
+  const { engine, owner, settled, chats, limits, now, advance, worker } = await setup()
+  await engine.setSettings(ROOT, { cli: 'codex' })
+  limits.set('codex', { limited: true, resetsAt: now() + 7_200_000 })
+  await engine.add(ROOT, { title: 'Timed', lane: 'ready' }, owner)
+  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 60_000 })
+  advance(61_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitWait?.until, now() - 61_000 + 7_200_000)
+})
+
+test('a start time that passed while the app was closed starts when the app opens, once', async () => {
+  const first = await setup()
+  await first.engine.add(ROOT, { title: 'Overnight', lane: 'ready' }, first.owner)
+  await first.engine.setStart(ROOT, 't1', { kind: 'at', at: first.now() + 8 * 3_600_000 })
+  await first.settled()
+  first.worker.launcher.stop()
+
+  // The app was closed overnight. Its storage is what the board left.
+  const clock = first.now() + 9 * 3_600_000
+  const copy = (root?: string) =>
+    Object.fromEntries(first.fake.services.storage.keys(root).map((key) => [key, first.fake.services.storage.peek(key, root)]))
+  const fake = createFakeMainHost({
+    manifest,
+    workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }],
+    storage: { global: copy(), workspaces: { [ROOT]: copy(ROOT) } },
+    now: () => clock,
+  })
+  fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
+  const worker = createWorker(fake.host, {
+    now: () => clock,
+    ticking: false,
+    sources: { pullRequests: fakePullRequests(), limits: fakeLimits() },
+    projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),
+  })
+  await worker.launcher.settled()
+  assert.equal(fake.services.conversations.all().length, 1)
+  assert.equal((await worker.engine.get(ROOT, 't1')).lane, 'in_progress')
+  worker.launcher.tick()
+  await worker.launcher.settled()
+  assert.equal(fake.services.conversations.all().length, 1)
+})
+
+test('a start time needs no CLI of its own: the board’s default applies, or BuildDog’s', async () => {
+  const { engine, owner, settled, chats, now, advance, worker } = await setup()
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await engine.setStart(ROOT, 't1', { kind: 'at', at: now() + 60_000 })
+  advance(61_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(chats().length, 1)
+  assert.equal(chats()[0]?.input.cli, undefined)
 })
 
 test('sending back sends the owner’s note to the chat the board started', async () => {

@@ -25,7 +25,6 @@ export async function setup(options: { limitClis?: string[] } = {}) {
   const worker = createWorker(fake.host, {
     now: () => clock,
     ticking: false,
-    timezone: 'UTC',
     sources: { pullRequests, limits },
     // The fake puts a chat's worktree at `<project>-worktrees/<name>`.
     projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),

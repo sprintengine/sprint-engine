@@ -14,7 +14,6 @@
 import {
   getConversationService,
   getModuleStorage,
-  getScheduledAgentsService,
   type MainHost,
   WorkspaceContextToken,
 } from '@builddog/extension-sdk'
@@ -34,7 +33,6 @@ export type WorkerOptions = {
   sources?: { pullRequests: PullRequestSource; limits: LimitSource }
   /** False leaves out the regular check, for tests that call `tick` themselves. */
   ticking?: boolean
-  timezone?: string
   /** How a folder is mapped to its project; tests stand in for git worktrees. */
   projectOf?: (folder: string) => string
 }
@@ -47,19 +45,16 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const boards = createBoards(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const sources = options.sources ?? createSources(studio)
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
-  const schedules = studio.supports('scheduled-agents') ? getScheduledAgentsService(studio) : null
 
   launcher = createLauncher({
     engine,
     boards,
     chats,
-    schedules,
     pullRequests: sources.pullRequests,
     limits: sources.limits,
     now,
     emit: (topic, payload) => studio.emit(topic, payload),
     log: (message) => console.warn(message),
-    timezone: options.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   })
   const board = launcher
 

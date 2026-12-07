@@ -69,19 +69,17 @@ test('refusals come back as answers with a code and a sentence', async () => {
   assert.equal(!noWorkspace.ok && noWorkspace.code, 'invalid_params')
 })
 
-test('a start time needs a CLI, and setting one schedules the task', async () => {
-  const { fake, settled } = await setup()
+test('a start time can be set and cleared without a CLI, and makes no scheduled agent', async () => {
+  const { fake, engine } = await setup()
   await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
   const at = Date.UTC(2026, 11, 8, 6, 30)
-  const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at } })
-  assert.equal(!refused.ok && refused.code, 'invalid')
-  assert.ok((await fake.methods.operate('task.set-agent', { ...ws, id: 't1', cli: 'codex', model: null })).ok)
   assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at } })).ok)
-  await settled()
-  assert.equal(fake.services.scheduledAgents.all()[0]?.schedule.once, at)
-  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: null })).ok)
-  await settled()
+  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'at', at })
   assert.equal(fake.services.scheduledAgents.all().length, 0)
+  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: null })).ok)
+  assert.equal((await engine.get(ROOT, 't1')).start, undefined)
+  const bad = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'soon' } })
+  assert.equal(!bad.ok && bad.code, 'invalid_params')
 })
 
 test('turning pick-up on starts the tasks already in Ready', async () => {

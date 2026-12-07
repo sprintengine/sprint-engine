@@ -70,12 +70,12 @@ other Ready tasks wait, in your order, and start as the board's chats finish
 their turns. A chat counts while it is starting, working or waiting for an
 approval.
 
-A task can wait for a start time. The board makes a one-time scheduled agent
-for it, so the task starts at its time even if BuildDog was closed in
-between. A start time needs a CLI, because a scheduled agent must name one. A
-start time is your explicit wish for that task, so it starts even when the
-board does not pick up Ready tasks by itself, and even when the board is at its
-number of agents.
+A task can wait for a start time. It stays in Ready until then, and no agent
+can take it early. When its time comes, it starts like any other Ready task:
+within the number of agents at once, and not while its CLI is at its plan
+limit. It needs no CLI of its own, so the board's default applies, or else
+BuildDog's. A start time is your explicit wish for that task, so it starts even
+when the board does not pick up Ready tasks by itself.
 
 When the board cannot start a chat, it says why in the task's log and does not
 try again until you move the task out of Ready and back.
@@ -97,11 +97,11 @@ A chat that meets its limit while it is working is resumed by BuildDog itself
 after the reset. The board only marks its task as waiting, with the reset
 time when it is known.
 
-The board checks for resets when BuildDog starts and every minute after that,
-so a reset that passed while BuildDog was closed is caught as soon as it
-opens. It does not use a scheduled agent for this, because a scheduled agent
-would start its chat whether or not a place is free and whether or not the
-limit really lifted.
+The board checks for start times and resets when BuildDog starts and every
+minute after that, so a time or a reset that passed while BuildDog was closed
+is caught as soon as it opens. It does not use scheduled agents for this,
+because a scheduled agent would start its chat whether or not a place is free
+and whether or not the limit really lifted.
 
 ## Sending a task back
 
@@ -162,7 +162,6 @@ worker needs no more than the chats it started.
 | `storage:own` | To keep each project's board in the extension's own storage. |
 | `workspace:read` | To find the project of the workspace a call comes from, and a workspace to start chats in. |
 | `conversation:own` | To start chats for Ready tasks, send them your notes, and see whether they are still working. |
-| `schedules:own` | To start a task at its start time through a one-time scheduled agent. |
 
 It asks for nothing else. It never reads your own chats, and it never runs
 agents with looser permissions than you chose.
@@ -214,7 +213,7 @@ npm run dev     # load the extension into the BuildDog on this machine, and relo
 ```
 
 The tests run against the SDK's fake host, which keeps BuildDog's rules for
-permissions, storage, chats and scheduled agents.
+permissions, storage and chats.
 
 ## Licence
 

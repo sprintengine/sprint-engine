@@ -11,16 +11,16 @@ brief for an agent that works on the extension.
 - Agents record their own work with seven `sprint_*` MCP tools, and a skill
   tells them when to use each one.
 - When the board's setting is on, a task that enters Ready starts a chat for
-  it, within a limit of agents at once. Start times use one-time scheduled
-  agents. Tasks wait for plan limits to reset.
+  it, within a limit of agents at once. Tasks can wait for a start time or
+  for a plan limit to reset, and the same check starts both.
 - Sending a task back from review sends the owner's note to the chat.
 - A task moves to Done when its pull request merges.
 
 ## What it needs from BuildDog
 
 - The worker tier, running in the background, with MCP tools and a skill.
-- `tools:contribute`, `storage:own`, `workspace:read`, `conversation:own` and
-  `schedules:own`. The README says why each one is needed.
+- `tools:contribute`, `storage:own`, `workspace:read` and `conversation:own`.
+  The README says why each one is needed.
 
 ## Out of scope
 
