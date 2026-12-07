@@ -138,7 +138,8 @@ CLI and model has reset, two minutes after the reset as for a waiting start,
 the board sends the chat one short message to carry on with its task, and
 the task's log says so. It does this at most once for each time a limit
 stops the chat, and it remembers the stop when BuildDog is closed through
-the reset.
+the reset. A chat that holds more than one task gets one message that names
+all of them, and each task's log records it.
 
 A chat that a limit stopped gives up its place among the number of agents at
 once. Its resume is a start like any other: it waits for a free place, and

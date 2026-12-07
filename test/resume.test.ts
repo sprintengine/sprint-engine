@@ -8,7 +8,7 @@ import type { ModuleConversationRef, ModuleConversationUsageLimit } from '@build
 
 import { supportingLine } from '../extension/src/board/view'
 import { RESET_MARGIN_MS } from '../extension/src/launcher'
-import { ROOT, reopen, setup } from './harness'
+import { asChat, ROOT, reopen, setup } from './harness'
 
 const HOUR = 3_600_000
 const CONTINUE = /The plan limit that stopped this chat has reset\. Carry on with task t1/
@@ -259,4 +259,20 @@ test('a resume waits for a free place among the agents at once, and goes ahead o
   const resumed = (await engine.list(ROOT)).find((each) => each.id === 't1')
   assert.equal(resumed?.limitStop?.waitsForAgent, undefined)
   assert.notEqual(supportingLine(resumed as NonNullable<typeof resumed>), 'Waits for a free agent')
+})
+
+test('a chat that holds two tasks gets one message that names both, and both tasks record it', async () => {
+  const { engine, fake, ref, stop, reset, sent } = await working()
+  const added = await fake.tools.call('sprint_add', { title: 'Second', lane: 'in_progress' }, asChat(ref))
+  assert.notEqual(added.isError, true)
+  await stop()
+  await reset()
+  assert.equal(sent().length, 1)
+  assert.match(sent()[0] ?? '', /t1/)
+  assert.match(sent()[0] ?? '', /t2/)
+  for (const id of ['t1', 't2']) {
+    const task = await engine.get(ROOT, id)
+    assert.equal(task.limitStop?.outcome, 'resumed', id)
+    assert.match(task.log.at(-1)?.text ?? '', /told the chat to carry on/, id)
+  }
 })

@@ -53,7 +53,12 @@ export function takenAwayPrompt(id: string): string {
   return `The owner took task ${id} away from this chat. Stop working on task ${id} now, and do not call any sprint tool for it again. Carry on with the other task that this chat holds.`
 }
 
-/** What a chat of the board's that a plan limit stopped is sent once the limit resets. */
-export function limitResumePrompt(task: Pick<Task, 'id'>): string {
-  return `The plan limit that stopped this chat has reset. Carry on with task ${task.id} from where you stopped. Call sprint_get with id "${task.id}" if you need the task again.`
+/** What a chat of the board's that a plan limit stopped is sent once the limit resets: one message that names every task it holds. */
+export function limitResumePrompt(ids: readonly string[]): string {
+  const [first] = ids
+  if (ids.length === 1 && first) {
+    return `The plan limit that stopped this chat has reset. Carry on with task ${first} from where you stopped. Call sprint_get with id "${first}" if you need the task again.`
+  }
+  const named = `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}`
+  return `The plan limit that stopped this chat has reset. Carry on with tasks ${named} from where you stopped. Call sprint_get with each task's id if you need a task again.`
 }

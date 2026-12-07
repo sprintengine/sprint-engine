@@ -406,6 +406,10 @@ export function createLauncher(deps: LauncherDeps) {
   // place, and it goes ahead of the Ready tasks that would start a new chat.
   // While it waits, its card says so. Answers how many places are taken
   // once the resumes that went ahead are counted.
+  //
+  // One chat can hold more than one task. Each task records the stop, but
+  // the chat gets one message for each stop, which names every task that it
+  // holds, and the outcome is written on all of them.
   const resumeAfterLimits = async (
     root: string,
     index: BoardIndex,
@@ -415,6 +419,14 @@ export function createLauncher(deps: LauncherDeps) {
   ): Promise<number> => {
     let running = places.running
     if (!chats) return running
+    type Group = { holder: { workspaceId: string; agentId: string }; stop: LimitStop; rows: TaskRow[] }
+    const groupOf = (groups: Map<string, Group>, key: string, holder: Group['holder'], stop: LimitStop, row: TaskRow) => {
+      const group = groups.get(key) ?? { holder, stop, rows: [] }
+      group.rows.push(row)
+      groups.set(key, group)
+    }
+    const onTheirWay = new Map<string, Group>()
+    const due = new Map<string, Group>()
     for (const row of index.rows) {
       const holder = row.holder
       if (row.lane !== 'in_progress' || row.archived || !holder?.ownChat) continue
@@ -436,7 +448,7 @@ export function createLauncher(deps: LauncherDeps) {
         // The message to carry on is on its way. One that a restart cut short
         // is sent again with its own command id, which BuildDog answers from
         // its receipt, so the chat never gets it twice.
-        dispatchResume(root, row.id, holder, known, known.sending)
+        groupOf(onTheirWay, known.sending, holder, known, row)
         continue
       }
       const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
@@ -463,39 +475,55 @@ export function createLauncher(deps: LauncherDeps) {
         }
         continue
       }
-      const due = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
-      if (!due) continue
+      const reset = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
+      if (reset) groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)
+    }
+    for (const [commandId, group] of onTheirWay) {
+      dispatchResume(root, group.rows.map((row) => row.id), group.holder, group.stop, commandId)
+    }
+    for (const group of due.values()) {
       if (running >= places.max) {
-        if (!known.waitsForAgent) await engine.setLimitStop(root, row.id, { ...known, waitsForAgent: true })
+        for (const row of group.rows) {
+          const known = row.limitStop
+          if (known && !known.waitsForAgent) await engine.setLimitStop(root, row.id, { ...known, waitsForAgent: true })
+        }
         continue
       }
       // The resume is marked as on its way before the message goes, so that
       // it is sent once, and its outcome is written when BuildDog answers.
-      const commandId = `sprint-resume-${boardKey(root)}-${row.id}-${known.hitAt}`
-      const claimed = await engine.claimResume(root, row.id, known, commandId)
-      if (claimed?.limitStop?.sending === commandId) {
-        running += 1
-        dispatchResume(root, row.id, holder, claimed.limitStop, commandId)
+      const commandId = resumeCommandId(root, group.holder, group.stop.hitAt)
+      const claimed: string[] = []
+      for (const row of group.rows) {
+        if ((await engine.claimResume(root, row.id, group.stop, commandId))?.limitStop?.sending === commandId) claimed.push(row.id)
       }
+      if (claimed.length === 0) continue
+      running += 1
+      dispatchResume(root, claimed, group.holder, group.stop, commandId)
     }
     return running
   }
 
-  /** Sends a chat the message to carry on, outside the queue, and records the outcome when BuildDog answers. */
-  const dispatchResume = (root: string, id: string, holder: { workspaceId: string; agentId: string }, stop: LimitStop, commandId: string): void => {
+  /** The command id of the one message that tells a chat to carry on after one stop. */
+  const resumeCommandId = (root: string, chat: { workspaceId: string; agentId: string }, hitAt: number): string =>
+    `sprint-resume-${boardKey(root)}-${createHash('sha256').update(`${chat.workspaceId}\n${chat.agentId}`).digest('hex').slice(0, 12)}-${hitAt}`
+
+  /** Sends a chat the message to carry on with its tasks, outside the queue, and records the outcome on each when BuildDog answers. */
+  const dispatchResume = (root: string, ids: string[], holder: { workspaceId: string; agentId: string }, stop: LimitStop, commandId: string): void => {
     if (!chats) return
     const conversations = chats
     dispatch(commandId, async () => {
       let sent: { ok: true } | { ok: false; message: string }
       try {
-        sent = await conversations.send({ workspaceId: holder.workspaceId, agentId: holder.agentId }, { message: limitResumePrompt({ id }), commandId })
+        sent = await conversations.send({ workspaceId: holder.workspaceId, agentId: holder.agentId }, { message: limitResumePrompt(ids), commandId })
       } catch (error) {
         sent = { ok: false, message: messageOf(error) }
       }
-      if (sent.ok) {
-        await engine.finishResume(root, id, stop, 'resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
-      } else {
-        await engine.finishResume(root, id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+      for (const id of ids) {
+        if (sent.ok) {
+          await engine.finishResume(root, id, stop, 'resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
+        } else {
+          await engine.finishResume(root, id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+        }
       }
     })
   }
