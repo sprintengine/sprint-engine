@@ -857,7 +857,8 @@ export function createEngine(deps: EngineDeps) {
         const known = task.limitStop
         if (known?.agentId !== stop.agentId || known.hitAt !== stop.hitAt || known.outcome || known.sending) return null
         const before = structuredClone(task)
-        task.limitStop = { ...stop, sending: commandId }
+        const { waitsForAgent: _waited, ...rest } = known
+        task.limitStop = { ...rest, sending: commandId }
         await save(store, index, commits, before, task)
         return task
       })

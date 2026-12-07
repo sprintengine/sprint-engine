@@ -6,6 +6,7 @@ import { test } from 'node:test'
 
 import type { ModuleConversationRef, ModuleConversationUsageLimit } from '@builddog/extension-sdk'
 
+import { supportingLine } from '../extension/src/board/view'
 import { RESET_MARGIN_MS } from '../extension/src/launcher'
 import { ROOT, reopen, setup } from './harness'
 
@@ -227,4 +228,35 @@ test('a resume is claimed on the task as it is stored, not on what the check rea
   await reset()
   assert.equal(sent().length, 0)
   assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+})
+
+test('a resume waits for a free place among the agents at once, and goes ahead of new starts from Ready', async () => {
+  const { engine, owner, stop, reset, sent, chats, settled, fake, ref } = await working()
+  await engine.setSettings(ROOT, { maxAgents: 1 })
+  // The chat that the limit stopped gives up its place, so the next Ready task starts, on a CLI that is not limited.
+  await stop()
+  await engine.add(ROOT, { title: 'B', lane: 'ready', cli: 'codex' }, owner)
+  await settled()
+  assert.equal(chats().length, 2)
+  const other = chats().find((record) => record.summary.agentId !== ref.agentId)?.summary
+  assert.ok(other)
+  await engine.add(ROOT, { title: 'C', lane: 'ready', cli: 'codex' }, owner)
+  await settled()
+
+  // The limit resets while the other chat works: the resume waits, and its card says so.
+  await reset()
+  assert.equal(sent().length, 0)
+  const row = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  assert.ok(row?.limitStop?.waitsForAgent)
+  assert.equal(supportingLine(row), 'Waits for a free agent')
+
+  // The other chat finishes its turn: the resume takes the place, and C still waits.
+  fake.services.conversations.setStatus(other, 'ready')
+  await settled()
+  assert.equal(sent().length, 1)
+  assert.equal(chats().length, 2)
+  assert.equal((await engine.get(ROOT, 't3')).lane, 'ready')
+  const resumed = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  assert.equal(resumed?.limitStop?.waitsForAgent, undefined)
+  assert.notEqual(supportingLine(resumed as NonNullable<typeof resumed>), 'Waits for a free agent')
 })

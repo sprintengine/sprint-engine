@@ -264,6 +264,8 @@ export function createLauncher(deps: LauncherDeps) {
     const isWorking = (agentId: string) => WORKING.has(status.get(agentId) ?? 'absent')
     for (const row of index.rows) {
       if (row.holder?.ownChat && isWorking(row.holder.agentId)) working.add(row.holder.agentId)
+      // A chat that is being told to carry on after a limit takes its place again from the moment the message goes.
+      if (row.holder?.ownChat && row.limitStop?.sending && !row.limitStop.outcome) working.add(row.holder.agentId)
       for (const chat of row.stopping ?? []) if (isWorking(chat.agentId)) working.add(chat.agentId)
     }
     const launching = index.rows.filter((row) => row.lane === 'ready' && launchIsActive(row)).length
@@ -399,8 +401,20 @@ export function createLauncher(deps: LauncherDeps) {
   // owner wrote to it before the reset, when it was stopped, and when its
   // task leaves In progress.
 
-  const resumeAfterLimits = async (root: string, index: BoardIndex, seen: Map<string, ModuleConversationSummary>, now: number): Promise<void> => {
-    if (!chats) return
+  // A chat that a limit stopped gives up its place among the number of
+  // agents at once. Its resume is a start like any other: it waits for a free
+  // place, and it goes ahead of the Ready tasks that would start a new chat.
+  // While it waits, its card says so. Answers how many places are taken
+  // once the resumes that went ahead are counted.
+  const resumeAfterLimits = async (
+    root: string,
+    index: BoardIndex,
+    seen: Map<string, ModuleConversationSummary>,
+    now: number,
+    places: { running: number; max: number },
+  ): Promise<number> => {
+    let running = places.running
+    if (!chats) return running
     for (const row of index.rows) {
       const holder = row.holder
       if (row.lane !== 'in_progress' || row.archived || !holder?.ownChat) continue
@@ -451,12 +465,20 @@ export function createLauncher(deps: LauncherDeps) {
       }
       const due = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
       if (!due) continue
+      if (running >= places.max) {
+        if (!known.waitsForAgent) await engine.setLimitStop(root, row.id, { ...known, waitsForAgent: true })
+        continue
+      }
       // The resume is marked as on its way before the message goes, so that
       // it is sent once, and its outcome is written when BuildDog answers.
       const commandId = `sprint-resume-${boardKey(root)}-${row.id}-${known.hitAt}`
       const claimed = await engine.claimResume(root, row.id, known, commandId)
-      if (claimed?.limitStop?.sending === commandId) dispatchResume(root, row.id, holder, claimed.limitStop, commandId)
+      if (claimed?.limitStop?.sending === commandId) {
+        running += 1
+        dispatchResume(root, row.id, holder, claimed.limitStop, commandId)
+      }
     }
+    return running
   }
 
   /** Sends a chat the message to carry on, outside the queue, and records the outcome when BuildDog answers. */
@@ -493,7 +515,7 @@ export function createLauncher(deps: LauncherDeps) {
     // A replay may have started a chat or dropped its reservation: decide on what is stored now.
     if (cutShort.length > 0) index = await engine.readIndex(root)
     await refreshWorkingHolds(root, index, now)
-    await resumeAfterLimits(root, index, seen, now)
+    const resumed = await resumeAfterLimits(root, index, seen, now, { running: await countRunning(index, status), max: settings.maxAgents })
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
     // An older BuildDog ignores the worktree and starts every chat in the
@@ -504,7 +526,7 @@ export function createLauncher(deps: LauncherDeps) {
       }
       return
     }
-    let running = await countRunning(index, status)
+    let running = resumed
     for (const row of candidates) {
       if (running >= settings.maxAgents) break
       // A task held by a limit waits for the reset and the margin after it.

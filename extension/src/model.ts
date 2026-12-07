@@ -92,6 +92,8 @@ export type LimitStop = {
   heldUntil?: number
   /** The command id of the message to carry on, while it is on its way and BuildDog has not answered yet. */
   sending?: string
+  /** True while the limit has reset and the resume waits for a free place among the number of agents at once. */
+  waitsForAgent?: true
   /**
    * What became of the stop: the board told the chat to carry on, the chat
    * was stopped, it carried on without the board (the owner wrote to it, or

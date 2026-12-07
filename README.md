@@ -140,6 +140,11 @@ the task's log says so. It does this at most once for each time a limit
 stops the chat, and it remembers the stop when BuildDog is closed through
 the reset.
 
+A chat that a limit stopped gives up its place among the number of agents at
+once. Its resume is a start like any other: it waits for a free place, and
+it goes ahead of the Ready tasks that would start a new chat. While it
+waits, its card says "Waits for a free agent".
+
 The board leaves the chat alone in these cases:
 
 - BuildDog has a resume scheduled for it, because you turned that on or

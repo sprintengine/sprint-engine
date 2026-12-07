@@ -233,7 +233,12 @@ export const AGENT_NAME_MAX = 64
  * not start, or the latest note. Agents and the app wrote these, so each is
  * put on one line, cleared of control characters, and cut short.
  */
+/** What a card of a chat whose resume after a plan limit waits for a free place says. */
+export const WAITS_FOR_AGENT = 'Waits for a free agent'
+
 export function supportingLine(row: TaskRow): string | undefined {
+  const waits = row.lane === 'in_progress' && row.limitStop?.waitsForAgent && !row.limitStop.outcome && !row.limitStop.sending
+  if (waits) return WAITS_FOR_AGENT
   const text = row.lane === 'in_review' && row.review ? row.review : row.lane === 'ready' && row.launch?.failed ? row.launch.failed : row.note
   if (text === undefined) return undefined
   return oneLine(text, CARD_LINE_MAX) || undefined
