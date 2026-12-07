@@ -15,6 +15,7 @@ import {
   Box,
   Button,
   Callout,
+  DateTimeInput,
   Dialog,
   Drawer,
   Icon,
@@ -26,6 +27,7 @@ import {
   MenuItem,
   RelativeTime,
   Row,
+  Select,
   Spinner,
   Stack,
   Text,
@@ -51,6 +53,8 @@ import {
   archiveTask,
   askDelete,
   cancelEdit,
+  chooseStart,
+  chooseStartTime,
   closeDelete,
   closeTask,
   confirmDelete,
@@ -64,10 +68,13 @@ import {
   markDone,
   moveTask,
   openTask,
+  readAt,
   reply,
   saveEdit,
   sendBack,
   setTaskAgent,
+  type StartChoice,
+  startChoice,
   startEdit,
   writeReply,
 } from './task-state'
@@ -198,20 +205,60 @@ function ReviewAnswer({ id }: { id: string }) {
   )
 }
 
+/** The three ways to start a task, each said as a plain sentence. */
+export const START_WORDS: Record<StartChoice, string> = {
+  now: 'Start it as soon as an agent is free',
+  at: 'Start it at a set time',
+  reset: 'Start it when its plan limit resets',
+}
+
 /**
  * What starts a task in Triage or Ready: its agent, chosen with BuildDog's
- * own picker. A task without an agent of its own runs on the board's, so the
- * picker shows the board's until the person chooses.
+ * own picker, and when it starts. A task without an agent of its own runs on
+ * the board's, so the picker shows the board's until the person chooses. A
+ * start at the limit's reset is offered only for a CLI whose limits BuildDog
+ * reports. The time field offers no moment before the drawer last read the
+ * task.
  */
-function StartRow({ task, settings }: { task: Task; settings: BoardView['settings'] }) {
+function StartRow({ task, view }: { task: Task; view: BoardView }) {
+  const { settings } = view
   const saving = read(agentSaving)
   const own = task.cli ? { cli: task.cli, ...(task.model ? { model: task.model } : {}) } : null
   const board = settings.cli ? { cli: settings.cli, ...(settings.model ? { model: settings.model } : {}) } : null
   const shown = saving?.for === task.id ? saving : (own ?? board)
+  const now = read(readAt)
+  const rule = task.start
+  const fromRule: StartChoice | '' = !rule ? '' : rule.kind === 'reset' ? 'reset' : rule.at <= now ? 'now' : 'at'
+  const value = read(startChoice)?.id === task.id ? 'at' : fromRule
+  const resetKnown = shown !== null && view.limitClis.includes(shown.cli)
+  const options = (['now', 'at', 'reset'] as const).map((choice) => ({
+    value: choice,
+    label: START_WORDS[choice],
+    ...(choice === 'reset' && !resetKnown ? { disabled: true } : {}),
+  }))
   return (
-    <Row gap="sm" align="center" wrap>
-      <AgentPicker label="Agent for this task" {...(shown ?? {})} onChange={(choice) => setTaskAgent(task.id, choice)} />
-    </Row>
+    <Stack gap="sm">
+      <Row gap="sm" align="center" wrap>
+        <AgentPicker label="Agent for this task" {...(shown ?? {})} onChange={(choice) => setTaskAgent(task.id, choice)} />
+        <Select
+          label="When this task starts"
+          labelHidden
+          placeholder="Choose when it starts"
+          value={value}
+          options={options}
+          onChange={(choice) => chooseStart(task.id, choice as StartChoice)}
+        />
+      </Row>
+      {value === 'at' ? (
+        <DateTimeInput
+          label="Start time"
+          labelHidden
+          value={rule?.kind === 'at' && rule.at > now ? rule.at : null}
+          min={Math.ceil(now / 60_000) * 60_000}
+          onChange={(at) => chooseStartTime(task.id, at)}
+        />
+      ) : null}
+    </Stack>
   )
 }
 
@@ -255,7 +302,7 @@ function DetailBody({ id, view }: { id: string; view: BoardView }) {
           {hiddenLinks > 0 ? <Text muted>{hiddenLinkWords(hiddenLinks)}</Text> : null}
         </Stack>
       ) : null}
-      {(task.lane === 'triage' || task.lane === 'ready') && !task.archived ? <StartRow task={task} settings={view.settings} /> : null}
+      {(task.lane === 'triage' || task.lane === 'ready') && !task.archived ? <StartRow task={task} view={view} /> : null}
       {inReview ? <ReviewAnswer id={id} /> : null}
       {notes.length > 0 ? (
         <Stack gap="sm">

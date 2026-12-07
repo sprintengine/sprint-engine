@@ -59,7 +59,12 @@ export type TaskDetail = {
   chatName?: string
 }
 
-export type StartInput = { kind: 'at'; at: number } | { kind: 'reset' } | null
+/**
+ * When a Ready task starts: as soon as an agent is free, at a moment, or when
+ * the plan limit of its agent resets. A start "now" is a start at the worker's
+ * own clock, so the panel's clock never decides it. Null clears the start.
+ */
+export type StartInput = { kind: 'now' } | { kind: 'at'; at: number } | { kind: 'reset' } | null
 
 type Ws = { workspaceId: string }
 type Op<P, R> = { access: 'operate'; params: Ws & P; result: R; errors: string }
@@ -145,12 +150,13 @@ export function createMethods(deps: MethodDeps) {
   const readStart = (value: unknown): StartInput => {
     if (value === null) return null
     const input = read.fields(value, ['kind', 'at'])
+    if (input.kind === 'now') return { kind: 'now' }
     if (input.kind === 'reset') return { kind: 'reset' }
     if (input.kind === 'at') {
       if (typeof input.at !== 'number' || !Number.isFinite(input.at)) throw new read.InputError('"start.at" must be a time in milliseconds.')
       return { kind: 'at', at: Math.round(input.at) }
     }
-    throw new read.InputError('"start" must be null, { "kind": "at", "at": <time> } or { "kind": "reset" }.')
+    throw new read.InputError('"start" must be null, { "kind": "now" }, { "kind": "at", "at": <time> } or { "kind": "reset" }.')
   }
 
   const methods: { [M in keyof SprintMethods]: ModuleMethodRegistration<SprintMethods[M]> } = {
@@ -294,7 +300,12 @@ export function createMethods(deps: MethodDeps) {
       const model = task.model ?? settings.model
       // The board starts a task at its time only on a CLI whose limit it can check.
       if (!cli) throw new OpError('invalid', 'Choose a CLI for this task, or a default CLI for the board, before you give it a start.')
-      if (start.kind === 'at') return engine.setStart(root, params.id, { kind: 'at', at: start.at })
+      if (start.kind === 'now') return engine.setStart(root, params.id, { kind: 'at', at: deps.now() })
+      if (start.kind === 'at') {
+        // A minute's grace, because a moment is chosen on a whole minute.
+        if (start.at < deps.now() - 60_000) throw new OpError('invalid', 'Choose a moment that is not in the past.')
+        return engine.setStart(root, params.id, { kind: 'at', at: start.at })
+      }
       if (!deps.limits.current(cli, model).known) {
         throw new OpError('invalid', 'BuildDog does not report a plan limit for this task’s CLI, so it cannot wait for the limit to reset.')
       }

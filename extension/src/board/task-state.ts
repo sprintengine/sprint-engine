@@ -8,7 +8,7 @@
 
 import { type AgentChoice, atom, host, read, set, update } from '@builddog/extension-sdk/components'
 
-import type { TaskDetail } from '../methods'
+import type { StartInput, TaskDetail } from '../methods'
 import type { Lane } from '../model'
 import type { ChatTarget } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
@@ -19,6 +19,14 @@ export const openTask = atom<string | null>('board.open', null)
 export const detail = atom<{ id: string; detail: TaskDetail } | null>(null)
 /** Why the worker could not answer the task that the drawer shows. */
 export const detailError = atom<{ id: string; message: string } | null>(null)
+/**
+ * When the worker last answered the task, which is the "now" that the
+ * drawer's start choices are worked out from. It changes only with a read, so
+ * the earliest moment that the time field offers stays put between renders.
+ */
+export const readAt = atom(0)
+/** A start at a set time that the person chose before choosing the time, for one task. */
+export const startChoice = atom<{ id: string; choice: 'at' } | null>(null)
 /** The title and body that the person is editing in the drawer, for one task. */
 export const editing = atom<{ id: string; title: string; body: string } | null>('board.editing', null)
 /** The note that the person is writing to send a task back from review. */
@@ -51,6 +59,7 @@ export async function readDetail(): Promise<void> {
     return
   }
   set(detailError, null)
+  set(readAt, Date.now())
   set(detail, { id, detail: answer.result })
 }
 
@@ -213,5 +222,42 @@ export async function setTaskAgent(id: string, choice: AgentChoice): Promise<voi
   if (answer.ok) update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task: answer.result } } : now))
   else report(answer.message)
   update(agentSaving, (now) => (now === saving ? null : now))
+  void refresh()
+}
+
+/** The three ways to start a task, as the drawer offers them. */
+export type StartChoice = 'now' | 'at' | 'reset'
+
+/**
+ * The person chose when a task starts. A start now or at the limit's reset is
+ * saved at once; a start at a set time waits for the time. A task in Triage
+ * moves to Ready once its start is saved, because only a Ready task starts.
+ */
+export function chooseStart(id: string, choice: StartChoice): void {
+  if (choice === 'at') {
+    set(startChoice, { id, choice })
+    return
+  }
+  update(startChoice, (now) => (now?.id === id ? null : now))
+  void saveStart(id, { kind: choice })
+}
+
+/** The time field: a moment saves a start at it, and clearing it clears the start. */
+export function chooseStartTime(id: string, at: number | null): void {
+  if (at === null) {
+    void saveStart(id, null)
+    return
+  }
+  void saveStart(id, { kind: 'at', at })
+}
+
+async function saveStart(id: string, start: StartInput): Promise<void> {
+  const answer = await call('task.set-start', { id, start })
+  if (!answer.ok) {
+    report(answer.message)
+    return
+  }
+  update(detail, (now) => (now?.id === id ? { id, detail: { ...now.detail, task: answer.result } } : now))
+  if (start !== null && answer.result.lane === 'triage') moveTaskTo(id, 'ready')
   void refresh()
 }

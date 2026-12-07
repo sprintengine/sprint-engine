@@ -633,6 +633,8 @@ function biggestDetail(row: TaskRow, now = Date.now()): TaskDetail {
       holder: { workspaceId: 'ws-app', agentId: 'chat-1', cliId: id128, model: id128, ownChat: true, since: now },
       cli: id128,
       model: id128,
+      // A start at a set time draws the time field too.
+      start: { kind: 'at', at: now + 86_400_000 },
       review: quotes(LIMITS.review),
       archived: false,
       createdAt: now,
@@ -740,6 +742,11 @@ test('every footer sentence fits a narrow lane, time first', () => {
       assert.match(words.text, /^(Starts at|Waits until) \d|^Waits for|^Starting/)
     }
   }
+})
+
+test('a Ready task whose start has come, a start now among them, waits for a free agent', () => {
+  const due: TaskRow = { ...rowOf('t5'), start: { kind: 'at', at: NOW } }
+  assert.deepEqual(footerOf(due, context)[1], { kind: 'text', text: 'Waits for a free agent' })
 })
 
 test('a Ready task whose chat is starting says so once, in words', () => {

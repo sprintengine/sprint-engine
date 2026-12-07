@@ -287,7 +287,8 @@ function waitingWords(row: TaskRow, context: CardContext): string | null {
   if (row.limitWait) return row.limitWait.until ? `Waits until ${when(row.limitWait.until)}` : 'Waits for its plan limit'
   if (row.lane !== 'ready' || row.holder) return null
   if (row.launch && !row.launch.failed) return 'Starting a chat'
-  if (row.start?.kind === 'at') return `Starts at ${when(row.start.at)}`
+  // A start whose moment has passed, a start "now" among them, waits for a place among the agents at once.
+  if (row.start?.kind === 'at') return row.start.at <= context.now ? 'Waits for a free agent' : `Starts at ${when(row.start.at)}`
   if (row.start?.kind === 'reset') return `Waits until ${when(row.start.after)}`
   if (!row.launch && context.settings.pickUpReady) return 'Waits for a free agent'
   return null

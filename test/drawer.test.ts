@@ -446,3 +446,105 @@ test('a task in Triage or Ready has an agent picker that shows the board’s age
   assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
+
+// --- When a task starts ------------------------------------------------------------------
+
+test('a task in Triage starts as soon as an agent is free, even while the board does not pick up tasks', async () => {
+  const { engine, owner, view, settled, chats } = await open({ clock: Date.now() })
+  await engine.add(ROOT, { title: 'Go now' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Go now' })
+  await view.settled()
+  const when = { label: 'When this task starts' }
+  assert.equal(view.valueOf(when), '')
+  assert.deepEqual(
+    ((view.find(when)?.props.options ?? []) as Array<{ label: string }>).map((option) => option.label),
+    ['Start it as soon as an agent is free', 'Start it at a set time', 'Start it when its plan limit resets'],
+  )
+  await view.select(when, 'now')
+  await view.settled()
+  await settled()
+  const task = await engine.get(ROOT, 't1')
+  // The board started a chat for it, which took it, and a start is spent once taken.
+  assert.equal(task.lane, 'in_progress')
+  assert.equal(task.start, undefined)
+  assert.equal(chats().length, 1)
+  assert.equal((await engine.settings(ROOT)).pickUpReady, false)
+  await view.unmount()
+})
+
+test('a start at a set time takes a moment that is not in the past, and clearing it clears the start', async () => {
+  const { engine, owner, view } = await open({ clock: Date.now() })
+  await engine.add(ROOT, { title: 'Later', lane: 'ready' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.press({ type: 'BoardCard', label: 'Later' })
+  await view.settled()
+  assert.equal(view.find({ label: 'Start time' }), null)
+  await view.select({ label: 'When this task starts' }, 'at')
+  await view.settled()
+  const time = { label: 'Start time' }
+  assert.equal(view.valueOf(time), null)
+  assert.ok(Number(view.find(time)?.props.min) >= Date.now() - 60_000)
+
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  tomorrow.setHours(9, 0, 0, 0)
+  await view.setDateTime(time, tomorrow.getTime())
+  await view.settled()
+  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'at', at: tomorrow.getTime() })
+  assert.equal(view.valueOf({ label: 'When this task starts' }), 'at')
+  assert.equal(view.valueOf(time), tomorrow.getTime())
+
+  // A moment before the drawer read the task is brought to the earliest one it offers.
+  await view.setDateTime(time, tomorrow.getTime() - 3 * 24 * 3_600_000)
+  await view.settled()
+  const start = (await engine.get(ROOT, 't1')).start
+  assert.ok(start?.kind === 'at' && start.at >= Date.now() - 60_000 && start.at < tomorrow.getTime())
+
+  await view.setDateTime(time, null)
+  await view.settled()
+  assert.equal((await engine.get(ROOT, 't1')).start, undefined)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('a start at the limit’s reset is offered only for a CLI whose limits BuildDog reports', async () => {
+  const { engine, owner, view, limits, now } = await open({ clock: Date.now(), limitClis: ['claude-code'] })
+  limits.set('claude-code', { limited: false, resetsAt: now() + 3_600_000 })
+  await engine.add(ROOT, { title: 'On Claude' }, owner)
+  await engine.add(ROOT, { title: 'On Codex', cli: 'codex' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  const reset = () =>
+    ((view.find({ label: 'When this task starts' })?.props.options ?? []) as Array<{ value: string; disabled?: boolean }>).find(
+      (option) => option.value === 'reset',
+    )
+
+  await view.press({ type: 'BoardCard', label: 'On Codex' })
+  await view.settled()
+  assert.equal(reset()?.disabled, true)
+  await view.dismiss({ type: 'Drawer' })
+
+  await view.press({ type: 'BoardCard', label: 'On Claude' })
+  await view.settled()
+  assert.equal(reset()?.disabled, undefined)
+  await view.select({ label: 'When this task starts' }, 'reset')
+  await view.settled()
+  const task = await engine.get(ROOT, 't1')
+  assert.equal(task.lane, 'ready')
+  assert.equal(task.start?.kind, 'reset')
+  assert.equal(view.valueOf({ label: 'When this task starts' }), 'reset')
+  await view.unmount()
+})
+
+test('the worker takes a start now from its own clock, and refuses a moment in the past', async () => {
+  const { fake, engine, owner, now } = await setup()
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'now' } })).ok)
+  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'at', at: now() })
+  const past = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at: now() - 5 * 60_000 } })
+  assert.equal(!past.ok && past.message, 'Choose a moment that is not in the past.')
+})
