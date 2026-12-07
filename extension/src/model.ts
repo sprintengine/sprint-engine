@@ -266,14 +266,21 @@ export function rowOf(task: Task): TaskRow {
 
 /**
  * Text on one line, for a card or a row: runs of white space become one
- * space, and control and format characters are dropped, because bidi
- * overrides and zero-width characters let a writer reverse or hide text, and
- * a control character takes six bytes in stored JSON. Text longer than `max`
+ * space, and control characters are dropped, because one takes six bytes in
+ * stored JSON. So are the bidi embeddings, overrides and isolates, the
+ * zero-width space, the word joiner and the byte order mark, which let a
+ * writer reverse or hide text. The zero-width joiner and non-joiner stay,
+ * because Persian, Indic scripts and joined emoji need them. Text longer than `max`
  * UTF-16 units, which is how BuildDog's catalogue counts, is cut on a whole
  * code point and ends with an ellipsis, so a surrogate pair is never split.
  */
 export function oneLine(text: string, max: number): string {
-  const flat = text.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+  // The byte order mark counts as white space to \s, so the hidden characters go first.
+  const flat = text
+    .replace(/[\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .trim()
   if (flat.length <= max) return flat
   let cut = ''
   for (const point of flat) {

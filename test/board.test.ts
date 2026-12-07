@@ -649,3 +649,13 @@ test('a task added to a Triage that is cut is still drawn, and the cap holds', a
   assert.ok(view.find({ type: 'Text', text: '4 more tasks are not shown.' }))
   await view.unmount()
 })
+
+test('one line keeps the joiners that scripts and emoji need', () => {
+  // A zero-width non-joiner in Persian, and zero-width joiners in Devanagari and in an emoji.
+  const persian = 'می‌خواهم'
+  const devanagari = 'क्‍ष'
+  const family = '👩‍👩‍👧'
+  assert.equal(oneLine(`${persian} ${devanagari} ${family}`, 100), `${persian} ${devanagari} ${family}`)
+  // The isolates, the word joiner and the byte order mark still go.
+  assert.equal(oneLine('a⁦b⁩c⁠d﻿e', 100), 'abcde')
+})
