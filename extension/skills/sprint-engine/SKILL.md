@@ -58,3 +58,6 @@ if you no longer have the task in front of you.
   sub-tasks, roles or gates: one task is one piece of work.
 - Do not work on a task that another chat holds.
 - Do not reopen a task in Done. A fix after Done is a new task.
+- If `sprint_get` says that a task is archived, or the board says that the
+  task does not exist, the owner has taken it off the board. Stop working on
+  it, and do not add it again.

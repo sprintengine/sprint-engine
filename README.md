@@ -86,12 +86,15 @@ other Ready tasks wait, in your order, and start as the board's chats finish
 their turns. A chat counts while it is starting, working or waiting for an
 approval.
 
-A task can wait for a start time. It stays in Ready until then, and no agent
-can take it early. When its time comes, it starts like any other Ready task:
-within the number of agents at once, and not while its CLI is at its plan
-limit. A start can be set only when the task or the board names a CLI. A
-start time is your explicit wish for that task, so it starts even when the
-board does not pick up Ready tasks by itself.
+You can also say when a task starts: as soon as an agent is free, at a set
+time, or when its plan limit resets (see below). A task with a start stays in
+Ready until then, and no agent can take it early. When its time comes, it
+starts like any other Ready task: within the number of agents at once, and
+not while its CLI is at its plan limit. A start can be set only when the task
+or the board names a CLI, and a set time cannot be in the past. A start is
+your explicit wish for that task, so it starts even when the board does not
+pick up Ready tasks by itself. A task in Triage that you give a start moves
+to Ready, because only a Ready task starts.
 
 When the board cannot start a chat, it says why in the task's log and does not
 try again until you move the task out of Ready and back. It also tries again
@@ -294,10 +297,17 @@ takes the `workspaceId` the surface is open in:
   working and on which tasks, and which CLIs may wait for a limit to reset.
   Each task's row carries what a card shows: its latest written note, whether
   it links a mock-up, and when it entered its lane.
-- `task.get` (read), `task.add`, `task.edit`, `task.move` (with a lane and a
-  place in it), `task.archive`, `task.delete` (an archived task, for good),
-  `task.note`, `task.link`, `task.send-back`,
-  `task.set-start` (a time, the limit's reset, or none) and `task.set-agent`
+- `board.archived` (read) answers the rows of the archived tasks, the most
+  recently changed first.
+- `task.get` (read) answers one task in full. `task.detail` (read) answers
+  the same task with what only the worker knows: the pull requests that
+  closed without a merge, and the name of the chat that holds it when the
+  board started that chat.
+- `task.add`, `task.edit`, `task.move` (with a lane and a place in it),
+  `task.archive`, `task.delete` (for good; a task that is not archived yet
+  is archived first, which stops the chat that the board started for it),
+  `task.note`, `task.link`, `task.send-back`, `task.set-start` (now, a time
+  that is not in the past, the limit's reset, or none) and `task.set-agent`
   (a CLI and model).
 - `feature.list` (read), `feature.add` and `feature.edit`.
 - `settings.get` (read) and `settings.set`.
@@ -312,12 +322,14 @@ The board is a panel drawn with BuildDog's own components, so it looks and
 moves like the app's own boards in light and dark. Its source is
 `extension/src/panel.tsx`, with its parts in `extension/src/board/`.
 
-- The header has the board's name, the project, and the switch that lets
-  agents pick up Ready tasks, with how many may work at once. The worker
-  turns pick-up on only for a board with a default CLI, and the board's agent
-  will be chosen with BuildDog's agent picker, which the catalogue does not
-  have yet. Until then, a board without a CLI shows the switch off and
-  disabled, with a sentence beside it that says why.
+- The header has the board's name, the project, the board's agent, the
+  switch that lets agents pick up Ready tasks, with how many may work at
+  once, and a button that lists the archived tasks. The board's agent is the
+  CLI and model that a task without its own runs on, and it is chosen with
+  BuildDog's own agent picker. The worker turns pick-up on only for a board
+  with a default CLI, so a board without one shows the switch off and
+  disabled. Its picker then stands on BuildDog's first runtime, which the
+  board has not chosen, so a short sentence beside it says what to do.
 - The features are listed beside the board. Everything comes first, then
   each feature with how many of its tasks are done and a bar of done, in
   review, in progress and the rest. Pressing a feature shows only its tasks,
@@ -330,20 +342,24 @@ moves like the app's own boards in light and dark. Its source is
   say what an empty lane means. A card moves by drag, or by Option and an
   arrow key (Alt off macOS), to any lane, Done included, because the owner
   may move a task anywhere. A field at the foot of Triage adds a task.
-- A lane draws at most 100 cards, and Done draws the 50 tasks that entered
+- A lane draws at most 50 cards, and Done draws the 20 tasks that entered
   it last, newest first. Each lane's count is its real total, and its foot
   says how many tasks it does not show. BuildDog refuses a render of more
-  than 5,000 nodes or 512 KiB, and a board of every card would pass both.
-  A card's title and supporting line are cut to 120 characters, and the
-  agent's names to 64, so that no card can carry enough to break the limit.
-  The full text stays in the task.
+  than 5,000 nodes or 512 KiB, and the board and the task's drawer are one
+  render, so a board of every card would pass both. A card's title and
+  supporting line are cut to 120 characters, and the agent's names to 64,
+  so that no card can carry enough to break the limit. The full text stays
+  in the task.
 - A card shows the title and one supporting line: the question for you in
   review, why the board could not start a chat for it, or else its latest
   note. Its footer shows the agent's CLI as its mark with the model in the
   tooltip, a working mark while one of the board's chats works on it, the
   pull request's mark and number, a mark when it links a mock-up, when it
   starts or until when it waits for a plan limit, and how long it has been in
-  its lane.
+  its lane. A card shows the agent's mark only, never its name in words.
+- A card has a context menu, opened with a right-click, Shift+F10 or the
+  context menu key: move the task to any other lane, archive it, or delete
+  it.
 
 The panel draws a move or an add from its own state at once, and sends it to
 the worker. Moves go one at a time, in order. It reads the board again on
@@ -351,20 +367,56 @@ every `board.changed`, and keeps drawing what the worker has not confirmed
 yet on top of what it read, so a card never jumps back while it is saved. A
 move that the worker refuses puts the card back and says why in a toast.
 
-Pressing a card selects it. The task's detail, with its body, log, links,
-send back, agent and start time, will open beside the board for the selected
-card. It waits on the catalogue's drawer, menu, dialog, agent picker and time
-input.
+### The task's drawer
+
+Pressing a card opens BuildDog's drawer over the board, titled with the
+task's title. It closes with its own close button, Escape, or a click beside
+it. Inside, in this order and with no labels:
+
+- the agent's one-line question, while the task is In review;
+- the body, as rendered Markdown;
+- the links: the chat that holds the task, with its agent's mark, then each
+  pull request with its number and a mark that says whether it is open,
+  merged or closed, then mock-ups, chats and any other address. Pressing a
+  chat brings it forward in BuildDog's window. Other links open as links;
+- for a task in Triage or Ready, its agent, chosen with BuildDog's picker,
+  and when it starts: as soon as an agent is free, at a set time, or when
+  its plan limit resets. The picker shows the board's agent until you choose
+  one for the task. The limit's reset is offered only for a CLI whose limits
+  BuildDog reports;
+- for a task In review, your answer: Done moves it to Done, and Send back
+  saves your note in its log and moves it back. The worker wakes the chat
+  that holds it when the board started that chat, and a toast says when the
+  note could not reach a chat;
+- the log of notes, newest first, each with how long ago it was written.
+
+The drawer's menu holds the less common actions: editing the title and the
+body, moving the task to any other lane, archiving it and deleting it. A
+delete asks first, in a dialog, because it cannot be undone. A body longer
+than 16,384 characters, which is the most that BuildDog's text area holds,
+keeps its text, and only the title can be edited then.
+
+The picker also reports an effort for the model. The board does not keep it,
+because BuildDog's conversation service cannot start a chat with an effort
+yet.
+
+The drawer is drawn over the board in the same render, so it draws at most
+20,000 characters of the body, 10 links and the 30 newest notes, each cut
+short, with a sentence for the rest. The full text stays in the task.
+
+The button in the header opens the drawer on the archived tasks, the most
+recently changed first. Pressing one opens it in the drawer, where its menu
+brings it back or deletes it for good, and closing it goes back to the list.
+Each row has the same two actions as a context menu. The list draws the 100
+most recently changed tasks, with a sentence for the rest.
+
+The panel keeps the drawer's task, or the open archive, for the workspace,
+so it opens again as you left it.
 
 The board is a panel and not also a door. A door cannot be drawn with
 components, so it would need a second board drawn in HTML. A door also opens
 outside any workspace, and the board belongs to the project of the workspace
 that it is open in.
-
-## Waiting on the SDK
-
-- **The task's detail.** It will be drawn with the SDK's drawer, menu,
-  dialog, agent and model picker, and time input, beside the board.
 
 ## Working on it
 

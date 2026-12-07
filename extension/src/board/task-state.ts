@@ -13,12 +13,19 @@ import type { Lane, TaskRow } from '../model'
 import type { ChatTarget } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
-/** True while the drawer lists the archived tasks. A task opened from the list closes back to it. */
-export const archiveOpen = atom('board.archive', false)
+/**
+ * True while the drawer lists the archived tasks. A task opened from the list
+ * closes back to it. Kept for the workspace, so the panel opens as it was left.
+ */
+export const archiveOpen = atom('board.archive', false, { persist: 'workspace' })
 /** The archived tasks, as the worker last answered them, or the worker's refusal. */
 export const archived = atom<{ rows: TaskRow[] } | { error: string } | null>(null)
-/** The task that the drawer shows, by its id, or null while it is closed. Keyed, so a development reload keeps it open. */
-export const openTask = atom<string | null>('board.open', null)
+/**
+ * The task that the drawer shows, by its id, or null while it is closed. Kept
+ * for the workspace, so the panel opens as it was left; a task that is gone by
+ * then closes the drawer when its read finds nothing.
+ */
+export const openTask = atom<string | null>('board.open', null, { persist: 'workspace' })
 /** The task that the drawer shows, as the worker last answered it. */
 export const detail = atom<{ id: string; detail: TaskDetail } | null>(null)
 /** Why the worker could not answer the task that the drawer shows. */
