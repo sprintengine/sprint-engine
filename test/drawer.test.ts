@@ -9,6 +9,7 @@ import { mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 import { bodyToDraw, chatTarget, linksOf, NOTES_SHOWN, notesOf } from '../extension/src/board/detail'
 import type { TaskDetail } from '../extension/src/methods'
 import type { Task } from '../extension/src/model'
+import { confirmDelete } from '../extension/src/board/task-state'
 import * as panel from '../extension/src/panel'
 import { asChat, ROOT, setup } from './harness'
 import { manifest } from './manifest'
@@ -505,6 +506,21 @@ test('archive takes a task off the board, and delete asks first, then deletes it
   assert.equal(view.find({ type: 'BoardCard', label: 'Delete me' }), null)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('a second press of Delete while the first is on its way does nothing', async () => {
+  const { engine, owner, view } = await open()
+  await engine.add(ROOT, { title: 'Delete me once' }, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  await view.choose({ type: 'BoardCard', label: 'Delete me once' }, 'Delete…')
+  await view.settled()
+  await Promise.all([confirmDelete(), confirmDelete()])
+  await view.settled()
+  const deletes = view.studio.calls.filter((call) => (call.params as { method?: string }).method === 'task.delete')
+  assert.equal(deletes.length, 1)
+  assert.deepEqual(view.studio.toasts, [])
   await view.unmount()
 })
 

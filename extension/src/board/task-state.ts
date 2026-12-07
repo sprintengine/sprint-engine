@@ -278,11 +278,20 @@ export function closeDelete(id: string | null): void {
   update(deleting, (now) => (now?.id === id ? { ...now, open: false } : now))
 }
 
+/** True while a delete is on its way to the worker, so that a second press of the dialog's button does nothing. */
+let deleteSent = false
+
 /** Deletes the task that the dialog asks about. The worker archives it first when it is not archived yet. */
 export async function confirmDelete(): Promise<void> {
   const asked = read(deleting)
-  if (!asked?.open) return
-  const answer = await call('task.delete', { id: asked.id })
+  if (!asked?.open || deleteSent) return
+  deleteSent = true
+  let answer: Awaited<ReturnType<typeof call<'task.delete'>>>
+  try {
+    answer = await call('task.delete', { id: asked.id })
+  } finally {
+    deleteSent = false
+  }
   closeDelete(asked.id)
   if (!answer.ok) {
     report(answer.message)
