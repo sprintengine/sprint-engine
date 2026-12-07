@@ -53,7 +53,8 @@ export type LimitSource = {
   /**
    * Resolves once the first reading is in, so that the board never starts a
    * chat on a limit it has not read yet. It resolves even when the reading
-   * failed, and the board then knows no limits.
+   * failed or takes too long, and the board then knows no limits until a
+   * reading arrives.
    */
   ready(): Promise<void>
   /** Stops listening, when the worker stops. */
@@ -198,7 +199,15 @@ export function pullRequestsFrom(service: ModulePullRequestService, log: (messag
  * back every chat on the CLI: the session window, as a rule. Nothing is sent
  * when a reset time passes, so each question compares it with the clock.
  */
-export function limitsFrom(service: ModuleUsageLimitsService, now: () => number, log: (message: string) => void): LimitSource {
+/** How long the board waits for the app's first reading of the limits before it treats them as unknown. */
+export const LIMITS_READY_TIMEOUT_MS = 5_000
+
+export function limitsFrom(
+  service: ModuleUsageLimitsService,
+  now: () => number,
+  log: (message: string) => void,
+  options: { readyTimeout?: number } = {},
+): LimitSource {
   let latest: UsageLimits = { snapshots: [] }
   let changedSince = false
   const listeners = new Set<() => void>()
@@ -224,6 +233,20 @@ export function limitsFrom(service: ModuleUsageLimitsService, now: () => number,
     },
     (error: unknown) => log(`Sprint Engine cannot read the plan limits, so nothing waits for one: ${messageOf(error)}`),
   )
+  // Every check of the board waits for this, and the checks run one at a
+  // time, so a reading that never comes must not hold them up for long.
+  const timeout = options.readyTimeout ?? LIMITS_READY_TIMEOUT_MS
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const ready = Promise.race([
+    first.then(() => clearTimeout(timer)),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        log(`Sprint Engine did not hear the plan limits from BuildDog within ${timeout / 1000} seconds, so it treats them as unknown until they arrive.`)
+        resolve()
+      }, timeout)
+      timer.unref?.()
+    }),
+  ])
   return {
     current(cli, model) {
       const snapshot = latest.snapshots.find((candidate) => candidate.cli === cli)
@@ -241,7 +264,7 @@ export function limitsFrom(service: ModuleUsageLimitsService, now: () => number,
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    ready: () => first,
+    ready: () => ready,
     close() {
       listeners.clear()
       try {

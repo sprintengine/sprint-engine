@@ -29,6 +29,8 @@ type SetupOptions = {
   pullRequestService?: (service: ModulePullRequestService) => ModulePullRequestService
   /** Stands between the worker and the app's usage limits service. */
   usageLimitsService?: (service: ModuleUsageLimitsService) => ModuleUsageLimitsService
+  /** How long the worker waits for the first reading of the limits (ms), with a wrapped usage limits service. */
+  limitsReadyTimeout?: number
   capabilities?: readonly string[]
   /** Permissions that the owner did not grant, which the fake host then refuses. */
   withhold?: readonly string[]
@@ -103,7 +105,13 @@ export async function setup(options: SetupOptions = {}) {
     // service itself, as it reaches BuildDog's.
     sources: {
       ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), say) } : {}),
-      ...(wrapLimits ? { limits: limitsFrom(wrapLimits(getUsageLimitsService(fake.host)), () => clock, say) } : {}),
+      ...(wrapLimits
+        ? {
+            limits: limitsFrom(wrapLimits(getUsageLimitsService(fake.host)), () => clock, say, {
+              ...(options.limitsReadyTimeout !== undefined ? { readyTimeout: options.limitsReadyTimeout } : {}),
+            }),
+          }
+        : {}),
     },
     // The fake puts a chat's worktree at `<project>-worktrees/<name>`.
     projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),

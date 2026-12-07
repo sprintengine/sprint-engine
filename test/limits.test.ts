@@ -238,3 +238,22 @@ test('without limits:read, nothing waits, and a start at the reset is refused wi
   await settled()
   assert.equal(chats().length, 1)
 })
+
+test('a first reading of the limits that never comes holds nothing up for long, and the limits count as unknown', async () => {
+  const { engine, owner, settled, chats, logs } = await setup({
+    usageLimitsService: (service) => ({ ...service, get: () => new Promise(() => {}) }),
+    limitsReadyTimeout: 50,
+  })
+  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    settled(),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the queue waited for the first reading of the limits')), 1000)
+    }),
+  ])
+  clearTimeout(timer)
+  assert.equal(chats().length, 1)
+  assert.equal(logs.filter((message) => /plan limits/.test(message)).length, 1)
+})
