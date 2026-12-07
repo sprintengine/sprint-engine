@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { getModuleStorage } from '@builddog/extension-sdk'
+import { getModuleStorage, type ModuleStorageService } from '@builddog/extension-sdk'
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
 import { type Caller, createEngine } from '../extension/src/engine'
@@ -21,6 +21,21 @@ function setup() {
   const fake = createFakeMainHost({ manifest })
   const engine = createEngine({ storage: getModuleStorage(fake.host), now: () => clock })
   return { fake, engine, tick: (ms = 1000) => (clock += ms) }
+}
+
+// Storage whose writes to one key fail while `failing` holds that key.
+function flakyStorage(storage: ModuleStorageService) {
+  const state = { failing: null as string | null }
+  const flaky = new Proxy(storage, {
+    get(target, name, receiver) {
+      if (name === 'set') {
+        return async (input: Parameters<ModuleStorageService['set']>[0]) =>
+          input.key === state.failing ? { ok: false, code: 'io', message: 'The disk is full.' } : target.set(input)
+      }
+      return Reflect.get(target, name, receiver)
+    },
+  })
+  return { flaky, state }
 }
 
 const rejectsWith = async (promise: Promise<unknown>, code: string) => {
@@ -253,4 +268,47 @@ test('settings keep the number of agents within bounds', async () => {
   await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 5, cli: 'codex' })
   assert.deepEqual(await engine.settings(ROOT), { pickUpReady: true, maxAgents: 5, cli: 'codex' })
   await rejectsWith(engine.setSettings(ROOT, { maxAgents: 0 }), 'invalid')
+})
+
+test('a task whose index row was never written is repaired when read, and never written over', async () => {
+  const { engine, fake } = setup()
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  // The worker stopped after writing t2 and before writing the index.
+  const orphan = { ...(fake.services.storage.peek('task.t1', ROOT) as object), id: 't2', title: 'Orphan', order: 2048 }
+  fake.services.storage.seed('task.t2', orphan, ROOT)
+
+  const added = await engine.add(ROOT, { title: 'B' }, { kind: 'owner' })
+  assert.equal(added.id, 't3')
+  assert.equal((await engine.get(ROOT, 't2')).title, 'Orphan')
+  assert.ok((await engine.list(ROOT)).some((row) => row.id === 't2'), 'reading it repaired its row')
+})
+
+test('a row that is behind its task is repaired, and the next take decides on the task', async () => {
+  const { engine, fake } = setup()
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, { kind: 'owner' })
+  const stale = fake.services.storage.peek('index', ROOT)
+  await engine.take(ROOT, 't1', alice, { ownChat: false })
+  // The take's index write was lost: the index still says t1 is Ready and free.
+  fake.services.storage.seed('index', stale, ROOT)
+
+  const taken = await engine.take(ROOT, undefined, bob, { ownChat: false })
+  assert.equal(taken?.task.id, 't2')
+  assert.equal((await engine.get(ROOT, 't1')).holder?.agentId, 'agent-a')
+  const row = (await engine.list(ROOT)).find((known) => known.id === 't1')
+  assert.equal(row?.lane, 'in_progress')
+})
+
+test('an add whose index write fails leaves no task behind', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const { flaky, state } = flakyStorage(getModuleStorage(fake.host))
+  const engine = createEngine({ storage: flaky, now: () => 1_000_000 })
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  state.failing = 'index'
+  await assert.rejects(engine.add(ROOT, { title: 'Lost' }, { kind: 'owner' }), /disk is full/)
+  assert.equal(fake.services.storage.peek('task.t2', ROOT), undefined)
+  state.failing = null
+  const next = await engine.add(ROOT, { title: 'B' }, { kind: 'owner' })
+  assert.equal(next.id, 't2')
+  assert.deepEqual((await engine.list(ROOT)).map((row) => row.title), ['A', 'B'])
 })

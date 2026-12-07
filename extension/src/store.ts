@@ -41,6 +41,11 @@ export type BoardStore = {
   writeIndex(index: BoardIndex): Promise<void>
   readTask(id: string): Promise<Task | null>
   readTasks(ids: readonly string[]): Promise<Task[]>
+  /** The highest number of any task key in storage, whether the index knows it or not; 0 for none. */
+  highestTask(): Promise<number>
+  deleteTask(id: string): Promise<void>
+  /** The highest number of any feature key in storage; 0 for none. */
+  highestFeature(): Promise<number>
   /** Writes the task, then its row in `index`, which it changes in place. */
   saveTask(index: BoardIndex, task: Task): Promise<void>
   readFeature(id: string): Promise<Feature | null>
@@ -86,6 +91,15 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
     return result.keys.filter((key) => key.startsWith(prefix))
   }
 
+  const highest = async (prefix: string): Promise<number> => {
+    let top = 0
+    for (const key of await listKeys(prefix)) {
+      const number = Number(key.slice(prefix.length + 1))
+      if (Number.isInteger(number) && number > top) top = number
+    }
+    return top
+  }
+
   // Rebuilds the index from the task and feature keys, for a board whose index
   // was lost. Orders and counters are kept from the records themselves.
   const rebuild = async (): Promise<BoardIndex> => {
@@ -126,6 +140,12 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
       if (ids.length === 0) return []
       const values = await getMany(ids.map(taskKey))
       return ids.map((id) => values[taskKey(id)] as Task | undefined).filter((task): task is Task => task !== undefined)
+    },
+    highestTask: () => highest('task.'),
+    highestFeature: () => highest('feature.'),
+    async deleteTask(id) {
+      const result = await storage.delete({ key: taskKey(id), ...scope })
+      if (!result.ok) fail(result, `delete ${taskKey(id)}`)
     },
     async saveTask(index, task) {
       await set(taskKey(task.id), task)

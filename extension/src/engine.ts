@@ -26,6 +26,7 @@ import {
   normaliseUrl,
   orderAt,
   ordersTooClose,
+  rowOf,
   type StartRule,
   type Task,
   type TaskRow,
@@ -136,10 +137,32 @@ export function createEngine(deps: EngineDeps) {
     return result
   }
 
+  // Whether the index's row for a task says what the task's own record says.
+  const rowMatches = (index: BoardIndex, task: Task): boolean => {
+    const row = index.rows.find((known) => known.id === task.id)
+    return row !== undefined && JSON.stringify(row) === JSON.stringify(rowOf(task))
+  }
+
+  // Reads a task under the board's lock. The task is written before the
+  // index, so the index can be behind when the worker stopped between the two
+  // writes or the second one failed. The task's own record wins, and its row
+  // is repaired here.
   const loadTask = async (store: BoardStore, index: BoardIndex, id: string): Promise<Task> => {
-    if (!index.rows.some((row) => row.id === id)) throw notFound(id)
     const task = await store.readTask(id)
-    if (!task) throw notFound(id)
+    const at = index.rows.findIndex((row) => row.id === id)
+    if (!task) {
+      if (at !== -1) {
+        index.rows.splice(at, 1)
+        await store.writeIndex(index)
+      }
+      throw notFound(id)
+    }
+    if (!rowMatches(index, task)) {
+      if (at === -1) index.rows.push(rowOf(task))
+      else index.rows[at] = rowOf(task)
+      index.nextTask = Math.max(index.nextTask, Number(task.id.slice(1)) + 1)
+      await store.writeIndex(index)
+    }
     return task
   }
 
@@ -170,15 +193,16 @@ export function createEngine(deps: EngineDeps) {
       throw new OpError('invalid', `A feature name has 1 to ${LIMITS.featureName} characters.`)
     }
     const now = deps.now()
+    const number = Math.max(index.nextFeature, (await store.highestFeature()) + 1)
     const feature: Feature = {
-      id: `f${index.nextFeature}`,
+      id: `f${number}`,
       name: wanted,
       body: '',
       archived: false,
       createdAt: now,
       updatedAt: now,
     }
-    index.nextFeature += 1
+    index.nextFeature = number + 1
     await store.writeFeature(feature)
     index.features.push({ id: feature.id, name: feature.name, archived: false })
     return feature.id
@@ -282,7 +306,10 @@ export function createEngine(deps: EngineDeps) {
 
     async get(root: string, id: string): Promise<Task> {
       const store = storeFor(root)
-      return loadTask(store, await store.readIndex(), id)
+      const [index, task] = await Promise.all([store.readIndex(), store.readTask(id)])
+      if (task && rowMatches(index, task)) return task
+      // Something is out of step: read it again under the lock, which repairs the row.
+      return lock(root, async () => loadTask(store, await store.readIndex(), id))
     },
 
     async add(root: string, input: AddInput, actor: Actor, info: { ownChat: boolean; model?: string } = { ownChat: false }) {
@@ -298,8 +325,12 @@ export function createEngine(deps: EngineDeps) {
           )
         }
         const now = deps.now()
+        // The next id comes from the task keys as well as the index, so that a
+        // task the index lost is never written over.
+        let number = Math.max(index.nextTask, (await store.highestTask()) + 1)
+        while (await store.readTask(`t${number}`)) number += 1
         const task: Task = {
-          id: `t${index.nextTask}`,
+          id: `t${number}`,
           title: input.title,
           body: input.body ?? '',
           lane,
@@ -310,13 +341,20 @@ export function createEngine(deps: EngineDeps) {
           createdAt: now,
           updatedAt: now,
         }
-        index.nextTask += 1
+        index.nextTask = number + 1
         if (input.feature) task.featureId = await featureFor(store, index, input.feature)
         if (input.cli) task.cli = input.cli
         if (input.model) task.model = input.model
         if (lane === 'in_progress' && actor.kind === 'agent') task.holder = holderFor(actor.caller, info)
         note(task, whoOf(actor), `Added to ${LANE_TITLES[lane]}.`)
-        await save(store, index, commits, null, task)
+        try {
+          await save(store, index, commits, null, task)
+        } catch (error) {
+          // The caller is told that the add failed, so it must not appear later.
+          index.rows = index.rows.filter((row) => row.id !== task.id)
+          await store.deleteTask(task.id).catch(() => {})
+          throw error
+        }
         return task
       })
     },
@@ -372,12 +410,20 @@ export function createEngine(deps: EngineDeps) {
             )
           }
         } else {
-          const next = index.rows
-            .filter((row) => row.lane === 'ready' && !row.archived && !row.holder)
-            .filter((row) => startIsDue(row.start, now) && !launchIsActive(row, now))
-            .sort((a, b) => a.order - b.order)[0]
-          if (!next) return null
-          task = await loadTask(store, index, next.id)
+          const free = (row: TaskRow | Task) =>
+            row.lane === 'ready' && !row.archived && !row.holder && startIsDue(row.start, now) && !launchIsActive(row, now)
+          const candidates = index.rows.filter(free).sort((a, b) => a.order - b.order)
+          let found: Task | undefined
+          // The row may be behind its task: decide on the task's own record.
+          for (const row of candidates) {
+            const loaded = await loadTask(store, index, row.id).catch(() => undefined)
+            if (loaded && free(loaded)) {
+              found = loaded
+              break
+            }
+          }
+          if (!found) return null
+          task = found
         }
         const before = structuredClone(task)
         moveTo(index, task, 'in_progress')
