@@ -197,3 +197,31 @@ test('the board names its project and the tasks that one of its chats is working
   view = await read()
   assert.deepEqual(view.working, [])
 })
+
+test('a chat that stops or resumes work without changing its task still tells the board', async () => {
+  const { fake, engine, owner, settled, chats } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  const chat = chats()[0]
+  assert.ok(chat)
+  const ref = { workspaceId: chat.summary.workspaceId, agentId: chat.summary.agentId }
+  const working = async () => ((await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }).result.working
+  assert.deepEqual(await working(), ['t1'])
+  const pushes = () => fake.emitted.filter((event) => event.topic === 'board.changed').length
+
+  const before = pushes()
+  fake.services.conversations.setStatus(ref, 'ready')
+  await settled()
+  assert.equal(pushes(), before + 1, 'the chat finished its turn')
+  assert.deepEqual(await working(), [])
+
+  // A change that no card shows is not pushed.
+  fake.services.conversations.setStatus(ref, 'stopped')
+  await settled()
+  assert.equal(pushes(), before + 1)
+
+  fake.services.conversations.setStatus(ref, 'active')
+  await settled()
+  assert.equal(pushes(), before + 2, 'the chat resumed')
+})

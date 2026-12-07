@@ -48,6 +48,7 @@ type Job =
   | { kind: 'pump-all' }
   | { kind: 'merged'; url: string }
   | { kind: 'catch-up' }
+  | { kind: 'working' }
 
 /**
  * How long after a plan limit's reset a waiting task starts, so that it does
@@ -82,6 +83,7 @@ export function createLauncher(deps: LauncherDeps) {
     if (stopped) return
     if (job.kind === 'pump' && queue.some((queued) => queued.kind === 'pump-all' || (queued.kind === 'pump' && queued.root === job.root))) return
     if (job.kind === 'pump-all' && queue.some((queued) => queued.kind === 'pump-all')) return
+    if (job.kind === 'working' && queue.some((queued) => queued.kind === 'working')) return
     queue.push(job)
     const waking = wake
     wake = null
@@ -119,6 +121,7 @@ export function createLauncher(deps: LauncherDeps) {
 
   const run = async (job: Job): Promise<void> => {
     if (job.kind === 'pump') return pump(job.root)
+    if (job.kind === 'working') return tellWorking()
     if (job.kind === 'pump-all') {
       for (const root of await boards.all()) await pump(root)
       return
@@ -193,6 +196,32 @@ export function createLauncher(deps: LauncherDeps) {
     }
     const launching = index.rows.filter((row) => row.lane === 'ready' && launchIsActive(row)).length
     return working.size + launching
+  }
+
+  // The tasks that one of the board's chats is working on, or that a chat is
+  // starting for: the cards that show a working mark.
+  const workingOf = (index: BoardIndex, status: Map<string, ModuleConversationStatus | 'absent'>): string[] =>
+    index.rows
+      .filter(
+        (row) =>
+          !row.archived &&
+          ((row.holder?.ownChat && WORKING.has(status.get(row.holder.agentId) ?? 'absent')) || (row.lane === 'ready' && launchIsActive(row))),
+      )
+      .map((row) => row.id)
+
+  // The working tasks that each board's surfaces were last told of. A chat
+  // that finishes a turn, resumes or fails changes no task, so no change
+  // pushes `board.changed` for it; this does, when a card's mark would change.
+  const toldWorking = new Map<string, string>()
+
+  const tellWorking = async (): Promise<void> => {
+    const status = await statuses()
+    for (const root of await boards.all()) {
+      const working = workingOf(await engine.readIndex(root), status).join(' ')
+      if ((toldWorking.get(root) ?? '') === working) continue
+      toldWorking.set(root, working)
+      deps.emit('board.changed', { board: boardKey(root) })
+    }
   }
 
   // --- Starting chats for Ready tasks ---------------------------------------
@@ -449,9 +478,10 @@ export function createLauncher(deps: LauncherDeps) {
       for (const root of roots) deps.emit('board.changed', { board: boardKey(root) })
     },
 
-    /** Something about the extension's chats changed: a place may have come free. */
+    /** Something about the extension's chats changed: a place may have come free, and a card's working mark may change. */
     chatsChanged(): void {
       enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'working' })
     },
 
     /** A plan limit changed: tasks may start, or must wait. */
@@ -485,11 +515,6 @@ export function createLauncher(deps: LauncherDeps) {
       return { ownChat: true, ...(chat.modelId ? { model: chat.modelId } : {}) }
     },
 
-    /** How many of the board's chats are working now. */
-    async running(root: string): Promise<number> {
-      return countRunning(await engine.readIndex(root))
-    },
-
     /**
      * How many of the board's chats are working now, and the tasks that one
      * of them is working on or starting, for a card's working mark. Only the
@@ -498,12 +523,8 @@ export function createLauncher(deps: LauncherDeps) {
      */
     async activity(root: string): Promise<{ running: number; working: string[] }> {
       const [index, status] = await Promise.all([engine.readIndex(root), statuses()])
-      const working = index.rows
-        .filter((row) =>
-          !row.archived &&
-          ((row.holder?.ownChat && WORKING.has(status.get(row.holder.agentId) ?? 'absent')) || (row.lane === 'ready' && launchIsActive(row))),
-        )
-        .map((row) => row.id)
+      const working = workingOf(index, status)
+      toldWorking.set(root, working.join(' '))
       return { running: await countRunning(index, status), working }
     },
 
