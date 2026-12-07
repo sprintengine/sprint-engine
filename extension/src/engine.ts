@@ -844,6 +844,36 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /**
+     * Marks the message that tells a task's chat to carry on after a plan
+     * limit as on its way, before it is sent, so that it is sent once.
+     */
+    async claimResume(root: string, id: string, stop: LimitStop, commandId: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (task.lane !== 'in_progress' || task.archived || task.holder?.agentId !== stop.agentId) return null
+        const before = structuredClone(task)
+        task.limitStop = { ...stop, sending: commandId }
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Records what became of a message to carry on, once BuildDog answered it, and logs it. */
+    async finishResume(root: string, id: string, stop: LimitStop, outcome: 'resumed' | 'failed', text: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        const known = task.limitStop
+        if (!known?.sending || known.agentId !== stop.agentId || known.hitAt !== stop.hitAt) return null
+        const before = structuredClone(task)
+        const { sending: _sent, ...rest } = known
+        task.limitStop = { ...rest, outcome }
+        note(task, { kind: 'engine' }, text)
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /**
      * Moves every task that links this pull request to Done, and logs it. A
      * merge moves a task once: the app may report it again, and a task that
      * the owner moved out of Done after the merge stays where it is. A task

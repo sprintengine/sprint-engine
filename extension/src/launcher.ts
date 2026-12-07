@@ -40,6 +40,8 @@ export type LauncherDeps = {
   log: (message: string) => void
   /** Whether the host has a capability, as `studio.supports` answers. */
   supports: (capability: string) => boolean
+  /** How long a send back waits for the chat to take the note before it answers (ms). */
+  sendWait?: number
 }
 
 export type SendBackResult = { task: Task; delivered: boolean; reason?: string }
@@ -57,6 +59,16 @@ type Job =
  * not start on the minute the window turns over and meet the old limit.
  */
 export const RESET_MARGIN_MS = 2 * 60_000
+
+/**
+ * How long a send back waits for the chat to take the owner's note before it
+ * answers. BuildDog answers a send only when the chat's turn ends, which can
+ * take as long as the work, so the board waits only long enough to hear a
+ * refusal, such as a chat that cannot start again.
+ */
+export const SEND_WAIT_MS = 2_000
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** A short, stable name for a board that surfaces and tags can carry. */
 export function boardKey(root: string): string {
@@ -92,6 +104,22 @@ export function createLauncher(deps: LauncherDeps) {
   let stopped = false
   let wake: (() => void) | null = null
   let idle: Array<() => void> = []
+
+  // Messages to chats that are on their way. BuildDog answers a send only
+  // when the chat's turn ends, which can take as long as the work or wait on
+  // an approval, so no send is awaited inside the queue: it would hold up
+  // merges, stops, starts and every other chat's message behind one turn.
+  // Each is started here instead, and what it changes on the board is
+  // written when its answer comes.
+  const inFlight = new Map<string, Promise<void>>()
+
+  const dispatch = (key: string, work: () => Promise<void>): void => {
+    if (inFlight.has(key)) return
+    const running = work()
+      .catch((error: unknown) => deps.log(`Sprint Engine could not finish sending a message to a chat: ${messageOf(error)}`))
+      .finally(() => inFlight.delete(key))
+    inFlight.set(key, running)
+  }
 
   const enqueue = (job: Job): void => {
     if (stopped) return
@@ -338,8 +366,11 @@ export function createLauncher(deps: LauncherDeps) {
         if (!ENDED.has(now)) {
           const elsewhere = index.rows.some((other) => other.id !== row.id && other.holder?.agentId === chat.agentId)
           if (elsewhere) {
-            const sent = await chats.send(chat, { message: takenAwayPrompt(row.id) })
-            if (!sent.ok) deps.log(`Sprint Engine could not tell a chat that task ${row.id} was taken away from it: ${sent.message}`)
+            const conversations = chats
+            dispatch(`taken-away\n${chat.agentId}\n${row.id}\n${randomUUID()}`, async () => {
+              const sent = await conversations.send(chat, { message: takenAwayPrompt(row.id) })
+              if (!sent.ok) deps.log(`Sprint Engine could not tell a chat that task ${row.id} was taken away from it: ${sent.message}`)
+            })
           } else {
             const stopped = await chats.stop(chat)
             if (!stopped.ok) {
@@ -387,6 +418,13 @@ export function createLauncher(deps: LauncherDeps) {
       // After the app starts, a chat is listed only once its workspace has
       // loaded, so one that is not listed is waited for, not given up on.
       if (!known || known.outcome || !chat) continue
+      if (known.sending) {
+        // The message to carry on is on its way. One that a restart cut short
+        // is sent again with its own command id, which BuildDog answers from
+        // its receipt, so the chat never gets it twice.
+        dispatchResume(root, row.id, holder, known, known.sending)
+        continue
+      }
       const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
       const status = chat.status
       if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
@@ -413,13 +451,31 @@ export function createLauncher(deps: LauncherDeps) {
       }
       const due = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
       if (!due) continue
-      const sent = await chats.send(
-        { workspaceId: holder.workspaceId, agentId: holder.agentId },
-        { message: limitResumePrompt(row), commandId: `sprint-resume-${boardKey(root)}-${row.id}-${known.hitAt}` },
-      )
-      if (sent.ok) await end('resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
-      else await end('failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+      // The resume is marked as on its way before the message goes, so that
+      // it is sent once, and its outcome is written when BuildDog answers.
+      const commandId = `sprint-resume-${boardKey(root)}-${row.id}-${known.hitAt}`
+      const claimed = await engine.claimResume(root, row.id, known, commandId)
+      if (claimed?.limitStop?.sending === commandId) dispatchResume(root, row.id, holder, claimed.limitStop, commandId)
     }
+  }
+
+  /** Sends a chat the message to carry on, outside the queue, and records the outcome when BuildDog answers. */
+  const dispatchResume = (root: string, id: string, holder: { workspaceId: string; agentId: string }, stop: LimitStop, commandId: string): void => {
+    if (!chats) return
+    const conversations = chats
+    dispatch(commandId, async () => {
+      let sent: { ok: true } | { ok: false; message: string }
+      try {
+        sent = await conversations.send({ workspaceId: holder.workspaceId, agentId: holder.agentId }, { message: limitResumePrompt({ id }), commandId })
+      } catch (error) {
+        sent = { ok: false, message: messageOf(error) }
+      }
+      if (sent.ok) {
+        await engine.finishResume(root, id, stop, 'resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
+      } else {
+        await engine.finishResume(root, id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+      }
+    })
   }
 
   const pump = async (root: string): Promise<void> => {
@@ -576,6 +632,13 @@ export function createLauncher(deps: LauncherDeps) {
       return new Promise((resolve) => idle.push(resolve))
     },
 
+    /** Waits for every message on its way to be answered; true when there were any. For tests. */
+    async sendsSettled(): Promise<boolean> {
+      if (inFlight.size === 0) return false
+      await Promise.allSettled([...inFlight.values()])
+      return true
+    },
+
     /** Hears every change the engine made. */
     committed(commits: Commit[]): void {
       const roots = new Set<string>()
@@ -662,12 +725,32 @@ export function createLauncher(deps: LauncherDeps) {
           reason: 'Sprint Engine did not start the chat that holds this task, so it cannot send that chat a message. The note is in the task’s log, and the agent reads it the next time it calls sprint_get.',
         }
       }
-      const sent = await chats.send(
+      // BuildDog answers the send when the chat's turn ends. The owner's call
+      // waits only long enough to hear a refusal; a send that is still going
+      // then has been taken by the chat, and its answer comes in later.
+      const sending = chats.send(
         { workspaceId: holder.workspaceId, agentId: holder.agentId },
         { message: sendBackPrompt(task, note), ...(commandId ? { commandId } : {}) },
       )
-      if (!sent.ok) {
-        return { task, delivered: false, reason: `The note is in the task’s log, but the chat could not be sent it: ${sent.message}` }
+      const key = `send-back\n${holder.agentId}\n${task.id}\n${randomUUID()}`
+      const answered = sending.then(
+        (sent) => sent,
+        (error: unknown) => ({ ok: false as const, message: messageOf(error) }),
+      )
+      dispatch(key, async () => {
+        const sent = await answered
+        if (!sent.ok) deps.log(`Sprint Engine could not send the owner's note on task ${task.id} to its chat: ${sent.message}`)
+      })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const early = await Promise.race([
+        answered,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), deps.sendWait ?? SEND_WAIT_MS)
+        }),
+      ])
+      clearTimeout(timer)
+      if (early && !early.ok) {
+        return { task, delivered: false, reason: `The note is in the task’s log, but the chat could not be sent it: ${early.message}` }
       }
       return { task, delivered: true }
     },

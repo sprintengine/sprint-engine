@@ -90,6 +90,8 @@ export type LimitStop = {
   resetsAt: number | null
   /** A later reset to wait for, when another window still held the chat back at the first one. */
   heldUntil?: number
+  /** The command id of the message to carry on, while it is on its way and BuildDog has not answered yet. */
+  sending?: string
   /**
    * What became of the stop: the board told the chat to carry on, the chat
    * was stopped, it carried on without the board (the owner wrote to it, or

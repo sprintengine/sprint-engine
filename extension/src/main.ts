@@ -34,6 +34,8 @@ export type WorkerOptions = {
   sources?: Partial<Sources>
   /** False leaves out the regular check, for tests that call `tick` themselves. */
   ticking?: boolean
+  /** How long a send back waits for the chat to take the note (ms); tests make it short. */
+  sendWait?: number
   /** How a folder is mapped to its project; tests stand in for git worktrees. */
   projectOf?: (folder: string) => string
 }
@@ -58,6 +60,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     emit: (topic, payload) => studio.emit(topic, payload),
     log,
     supports: (capability) => studio.supports(capability),
+    ...(options.sendWait !== undefined ? { sendWait: options.sendWait } : {}),
   })
   const board = launcher
 
