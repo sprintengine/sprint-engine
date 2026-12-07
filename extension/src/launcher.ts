@@ -384,19 +384,21 @@ export function createLauncher(deps: LauncherDeps) {
         await engine.setLimitStop(root, row.id, stop)
         continue
       }
-      if (!known || known.outcome) continue
+      // After the app starts, a chat is listed only once its workspace has
+      // loaded, so one that is not listed is waited for, not given up on.
+      if (!known || known.outcome || !chat) continue
       const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
-      const status = chat?.status ?? 'absent'
+      const status = chat.status
       if ((notice && (notice.resumeAt !== null || notice.failure)) || WORKING.has(status)) {
         await end('carried_on')
         continue
       }
       // BuildDog drops a notice before its reset only when the owner wrote to the chat.
-      if (chat && !notice && known.resetsAt !== null && now < known.resetsAt) {
+      if (!notice && known.resetsAt !== null && now < known.resetsAt) {
         await end('carried_on')
         continue
       }
-      if (!chat || status === 'stopped' || status === 'failed' || (status === 'absent' && seenLive.has(holder.agentId))) {
+      if (status === 'stopped' || status === 'failed' || (status === 'absent' && seenLive.has(holder.agentId))) {
         await end('stopped', 'A plan limit stopped the chat of this task, and the chat was stopped before the limit reset, so the board did not tell it to carry on.')
         continue
       }

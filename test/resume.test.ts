@@ -178,3 +178,19 @@ test('without limits:read, the board cannot see a chat’s limit and sends nothi
   assert.equal(sent().length, 0)
   assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
 })
+
+test('a chat that the app has not listed yet after it starts is waited for, not given up on', async () => {
+  const first = await working()
+  await first.stop()
+  const { ref } = first
+  const next = await reopen(first, HOUR + RESET_MARGIN_MS)
+  await next.settled()
+  assert.equal((await next.engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  // The chat's workspace loads, and the next check finds the chat.
+  next.fake.services.conversations.restore({ ...ref, status: 'absent', cli: 'claude-code' })
+  next.worker.launcher.tick()
+  await next.settled()
+  const sent = next.fake.services.conversations.get(ref)?.sent ?? []
+  assert.equal(sent.length, 1)
+  assert.equal((await next.engine.get(ROOT, 't1')).limitStop?.outcome, 'resumed')
+})
