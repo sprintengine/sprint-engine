@@ -55,6 +55,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     now,
     emit: (topic, payload) => studio.emit(topic, payload),
     log: (message) => console.warn(message),
+    supports: (capability) => studio.supports(capability),
   })
   const board = launcher
 

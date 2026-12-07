@@ -266,6 +266,16 @@ test('a task that names no CLI, on a board with no default, is not started and s
   assert.equal(chats()[0]?.input.cli, 'codex')
 })
 
+test('on a BuildDog that cannot start a chat in a worktree, the board starts none and says why', async () => {
+  const capabilities = ['conversations', 'conversation-controls', 'conversation-streams', 'storage', 'mcp-tools', 'mcp-verified-identity', 'workspace-git-info', 'events']
+  const { engine, owner, settled, chats } = await setup({ capabilities })
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await settled()
+  assert.equal(chats().length, 0)
+  assert.match((await engine.get(ROOT, 't1')).log.at(-1)?.text ?? '', /too old to start a chat in a worktree/)
+})
+
 test('pick-up cannot be turned on without a default CLI', async () => {
   const { engine } = await setup({ boardCli: null })
   await assert.rejects(engine.setSettings(ROOT, { pickUpReady: true }), /Choose a default CLI for the board/)

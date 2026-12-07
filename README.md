@@ -72,7 +72,9 @@ fresh worktree, on the task's own CLI and model, or else the board's. The
 board checks that CLI's plan limit before it starts a chat, so it needs to
 know the CLI: pick-up can be turned on only once the board has a default CLI,
 and a task that names no CLI on a board without one is not started. Its log
-says why. The chat's first message tells the agent to take that task
+says why. A BuildDog too old to start a chat in a worktree of its own
+would start every chat in the same checkout, so on such a BuildDog the board
+starts no chats by itself and says so on the task. The chat's first message tells the agent to take that task
 with `sprint_take` and work it. The task's body reaches the agent as the
 answer of that tool, not as part of the instructions.
 

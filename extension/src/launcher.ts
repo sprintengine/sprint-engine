@@ -34,6 +34,8 @@ export type LauncherDeps = {
   now: () => number
   emit: (topic: string, payload: unknown) => void
   log: (message: string) => void
+  /** Whether the host has a capability, as `studio.supports` answers. */
+  supports: (capability: string) => boolean
 }
 
 export type SendBackResult = { task: Task; delivered: boolean; reason?: string }
@@ -275,6 +277,14 @@ export function createLauncher(deps: LauncherDeps) {
     await refreshWorkingHolds(root, index, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
+    // An older BuildDog ignores the worktree and starts every chat in the
+    // same checkout, where the board's chats would work over each other.
+    if (!deps.supports('conversation-worktrees')) {
+      for (const row of candidates) {
+        await engine.refuseLaunch(root, row.id, 'This BuildDog is too old to start a chat in a worktree of its own, so the board does not start chats by itself. Update BuildDog.')
+      }
+      return
+    }
     let running = await countRunning(index, status)
     for (const row of candidates) {
       if (running >= settings.maxAgents) break
