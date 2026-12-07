@@ -242,9 +242,8 @@ export function footerOf(row: TaskRow, context: CardContext): FooterPart[] {
   const parts: FooterPart[] = []
   const agent = agentOf(row, context.settings)
   if (agent) parts.push({ kind: 'agent', ...agent })
-  if (context.working.has(row.id)) {
-    parts.push({ kind: 'working', label: row.lane === 'ready' ? 'A chat is starting' : 'An agent is working on it now' })
-  }
+  // A Ready task whose chat is starting says so in words, so it has no mark too.
+  if (context.working.has(row.id) && row.lane !== 'ready') parts.push({ kind: 'working', label: 'An agent is working on it now' })
   const words = waitingWords(row, context)
   // Done is no proof of a merge, since the owner may put any task there: the
   // merged mark is for a pull request whose merge BuildDog reported. With

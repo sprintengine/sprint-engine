@@ -12,7 +12,7 @@ import { progressOf } from './view'
 function FeatureRow({ id, name, rows, current }: { id: string | null; name: string; rows: TaskRow[]; current: boolean }) {
   const progress = progressOf(rows)
   return (
-    <ListItem title={name} description={`${progress.done} of ${progress.total}`} current={current} onPress={() => showFeature(id)}>
+    <ListItem title={name} description={`${progress.done} of ${progress.total} done`} current={current} onPress={() => showFeature(id)}>
       <StackedProgress
         label={`${name}: ${progress.done} of ${progress.total} done`}
         labelHidden

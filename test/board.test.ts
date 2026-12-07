@@ -230,7 +230,7 @@ test('a quick add draws one card when the board is read before the add answers, 
   assert.deepEqual(seen, [['Same'], ['Same', 'Same']])
   assert.equal((await board.engine.list(ROOT)).length, 2)
   assert.deepEqual(nodes(view.tree(), 'BoardCard').map((card) => card.props.id), ['t1', 't2'])
-  assert.equal(view.find({ type: 'ListItem', label: 'Everything' })?.props.description, '0 of 2')
+  assert.equal(view.find({ type: 'ListItem', label: 'Everything' })?.props.description, '0 of 2 done')
   await view.unmount()
 })
 
@@ -256,7 +256,7 @@ test('choosing a feature shows only its tasks, and adds and moves keep to it', a
   await view.settled()
 
   const search = view.find({ type: 'ListItem', label: 'Search' })
-  assert.equal(search?.props.description, '0 of 2')
+  assert.equal(search?.props.description, '0 of 2 done')
   assert.equal(view.find({ type: 'ListItem', label: 'Everything' })?.props.current, true)
   await view.press({ type: 'ListItem', label: 'Search' })
   assert.deepEqual(cardsIn(view, 'triage'), ['Search one', 'Search two'])
@@ -609,4 +609,10 @@ test('every footer sentence fits a narrow lane, time first', () => {
       assert.match(words.text, /^(Starts at|Waits until) \d|^Waits for|^Starting/)
     }
   }
+})
+
+test('a Ready task whose chat is starting says so once, in words', () => {
+  const starting: TaskRow = { ...rowOf('t4'), mockup: undefined, launch: { at: NOW, commandId: 'c1' } }
+  assert.deepEqual(footerOf(starting, { ...context, working: new Set(['t4']) }).map((part) => part.kind), ['agent', 'text', 'since'])
+  assert.equal((footerOf(starting, context)[1] as { text: string }).text, 'Starting a chat')
 })
