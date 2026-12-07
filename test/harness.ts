@@ -104,7 +104,7 @@ export async function setup(options: SetupOptions = {}) {
     // Without a wrapper, the worker reaches the fake host's pull request
     // service itself, as it reaches BuildDog's.
     sources: {
-      ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), say) } : {}),
+      ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), say, { now: () => clock }) } : {}),
       ...(wrapLimits
         ? {
             limits: limitsFrom(wrapLimits(getUsageLimitsService(fake.host)), () => clock, say, {

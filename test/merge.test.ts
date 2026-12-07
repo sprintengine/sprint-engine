@@ -284,3 +284,56 @@ test('a board that cannot be read keeps what is held for it, and the other board
   await settled()
   assert.deepEqual(pullRequests.watched().sort(), [pr(1), pr(2)])
 })
+
+test('a task that newly links a pull request that closed asks about it again, and hears that it merged', async () => {
+  const { engine, owner, settled, pullRequests, fake } = await setup()
+  await engine.add(ROOT, { title: 'A', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
+  await settled()
+  fake.services.pullRequests.set({ url: PR, state: 'closed' })
+  await settled()
+  assert.deepEqual(pullRequests.watched(), [])
+  // BuildDog learns later that it was reopened and merged, with nothing watching it.
+  fake.services.pullRequests.set({ url: PR, state: 'merged' })
+  await engine.add(ROOT, { title: 'B', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
+  await settled()
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+})
+
+test('a pull request that closed is asked about again at most once an hour, a few at a time', async () => {
+  const watches: string[] = []
+  const { engine, owner, settled, fake, worker, advance } = await setup({
+    pullRequestService: (service) => ({
+      ...service,
+      watch: (input, listener) => {
+        watches.push(input.url)
+        return service.watch(input, listener)
+      },
+    }),
+  })
+  for (let n = 1; n <= 5; n += 1) await engine.add(ROOT, { title: `T${n}`, lane: 'in_progress', links: [{ kind: 'pull_request', url: pr(n) }] }, owner)
+  await settled()
+  for (let n = 1; n <= 5; n += 1) fake.services.pullRequests.set({ url: pr(n), state: 'closed' })
+  await settled()
+  watches.length = 0
+
+  fake.services.pullRequests.set({ url: pr(1), state: 'merged' })
+  worker.launcher.tick()
+  await settled()
+  assert.deepEqual(watches, [], 'not before an hour has passed')
+
+  advance(3_600_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(watches.length, 3, 'a few at a time')
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  // The next round comes with the next minute's check.
+  advance(60_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(watches.length, 5)
+  advance(60_000)
+  worker.launcher.tick()
+  await settled()
+  assert.equal(watches.length, 5, 'each one once an hour')
+})

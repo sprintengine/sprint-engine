@@ -28,6 +28,8 @@ export type PullRequestSource = {
   hold(urls: readonly string[]): void
   /** Hears each merge of a watched pull request. Returns the unsubscriber. */
   onMerged(listener: (merged: MergedPullRequest) => void): () => void
+  /** A task linked this pull request anew: one that closed is asked about again at the next call to `hold`. */
+  relinked(url: string): void
   /** Lets go of every watch, when the worker stops. */
   close(): void
 }
@@ -65,7 +67,7 @@ export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known
 
 /** A pull request source that never reports a merge, for a BuildDog without the service. */
 export function silentPullRequests(): PullRequestSource {
-  return { hold: () => {}, onMerged: () => () => {}, close: () => {} }
+  return { hold: () => {}, onMerged: () => () => {}, relinked: () => {}, close: () => {} }
 }
 
 /** A limit source that knows no limits, for a BuildDog without the service. */
@@ -79,6 +81,18 @@ export function unknownLimits(): LimitSource {
  * the board watches each address once, however many tasks link it.
  */
 export const PULL_REQUEST_WATCHES = 50
+
+/**
+ * How often a pull request that closed is asked about again, and how many
+ * of them at most at each call to `hold`. A pull request can be reopened and
+ * then merge. BuildDog does not read one again from GitHub after it closed,
+ * so asking costs none of the extension's reads of GitHub, but it may have
+ * learnt otherwise since, for instance when one of its own chats opened it.
+ */
+export const CLOSED_RECHECK_MS = 60 * 60_000
+export const CLOSED_RECHECKS_PER_ROUND = 3
+/** A round of rechecks lasts a minute, the time between two of the board's checks, however often `hold` is called in it. */
+const RECHECK_ROUND_MS = 60_000
 
 const codeOf = (error: unknown): string | undefined => {
   const code = (error as { code?: unknown } | null)?.code
@@ -95,17 +109,29 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  * request stands, so a merge while the app was closed is heard at once when
  * the worker watches again after it starts, and no separate read is needed.
  * A pull request that merged or closed is let go at once, because the app
- * stops reading it then, and the board does not watch it again in this run.
+ * stops reading it then. A merge is remembered for good. A pull request that
+ * closed is asked about again when a task links it anew, and otherwise at
+ * most once an hour, a few at a time.
  *
  * The app refuses a watch past its limits: 50 pull requests at once, and a
  * first read that would go past the extension's reads of GitHub for the last
  * ten minutes. A refused watch is not an error. The board stops asking for
  * this round and asks again at its next check, which comes every minute.
  */
-export function pullRequestsFrom(service: ModulePullRequestService, log: (message: string) => void, max = PULL_REQUEST_WATCHES): PullRequestSource {
+export function pullRequestsFrom(
+  service: ModulePullRequestService,
+  log: (message: string) => void,
+  options: { now?: () => number; max?: number } = {},
+): PullRequestSource {
+  const now = options.now ?? (() => Date.now())
+  const max = options.max ?? PULL_REQUEST_WATCHES
   // What stops each watch, by the address the board asked for.
   const held = new Map<string, () => void>()
-  const finished = new Map<string, 'merged' | 'closed'>()
+  const merged = new Set<string>()
+  // When each pull request that closed was last heard to be closed.
+  const closed = new Map<string, number>()
+  let roundStart = Number.NEGATIVE_INFINITY
+  let rechecks = 0
   // Addresses that the app can never watch: not a pull request's, or not on GitHub.
   const unwatchable = new Set<string>()
   const said = new Set<string>()
@@ -129,8 +155,17 @@ export function pullRequestsFrom(service: ModulePullRequestService, log: (messag
     }
   }
   const heard = (url: string, pullRequest: ModulePullRequest): void => {
-    if (!held.has(url) || pullRequest.state === 'open') return
-    finished.set(url, pullRequest.state)
+    if (!held.has(url)) return
+    if (pullRequest.state === 'open') {
+      closed.delete(url)
+      return
+    }
+    if (pullRequest.state === 'merged') {
+      merged.add(url)
+      closed.delete(url)
+    } else {
+      closed.set(url, now())
+    }
     release(url)
     if (pullRequest.state === 'merged') tell(url)
   }
@@ -142,13 +177,26 @@ export function pullRequestsFrom(service: ModulePullRequestService, log: (messag
       for (const url of wanted) {
         // A task still waits for this merge, for instance one that linked the
         // pull request after it merged: say it again.
-        if (finished.get(url) === 'merged') tell(url)
+        if (merged.has(url)) tell(url)
+      }
+      // A few pull requests that closed an hour ago or more are asked about again.
+      if (now() - roundStart >= RECHECK_ROUND_MS) {
+        roundStart = now()
+        rechecks = CLOSED_RECHECKS_PER_ROUND
+      }
+      const askAgain = (url: string): boolean => {
+        const at = closed.get(url)
+        if (at === undefined) return true
+        if (held.has(url)) return true
+        if (rechecks <= 0 || now() - at < CLOSED_RECHECK_MS) return false
+        rechecks -= 1
+        return true
       }
       // The first ones that can be watched are the ones to hold. One held
       // further down gives way, so that a task in progress is watched before
       // an idea in Triage. The app has read it already, so watching it again
       // later costs no read of GitHub.
-      const keep = new Set(wanted.filter((url) => !unwatchable.has(url) && !finished.has(url)).slice(0, max))
+      const keep = new Set(wanted.filter((url) => !unwatchable.has(url) && !merged.has(url) && askAgain(url)).slice(0, max))
       for (const url of [...held.keys()]) if (!keep.has(url)) release(url)
       for (const url of keep) {
         if (held.has(url)) continue
@@ -176,6 +224,9 @@ export function pullRequestsFrom(service: ModulePullRequestService, log: (messag
     onMerged(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    },
+    relinked(url) {
+      closed.delete(url)
     },
     close() {
       for (const url of [...held.keys()]) release(url)
@@ -286,7 +337,7 @@ export function createSources(studio: MainHost, options: { now: () => number; lo
   let pullRequests = silentPullRequests()
   if (studio.supports('pull-requests')) {
     try {
-      pullRequests = pullRequestsFrom(getPullRequestService(studio), options.log)
+      pullRequests = pullRequestsFrom(getPullRequestService(studio), options.log, { now: options.now })
     } catch (error) {
       options.log(`Sprint Engine cannot reach BuildDog's pull requests, so merges do not move tasks: ${messageOf(error)}`)
     }

@@ -204,7 +204,11 @@ keeps within that:
 - It watches each pull request once, however many tasks link it.
 - It lets go of a pull request when its task is done, archived or deleted,
   and as soon as the pull request merges or closes, because BuildDog stops
-  reading it then.
+  reading it then. A merge is remembered for good. A pull request that
+  closed is asked about again when a task links it anew, and otherwise at
+  most once an hour, three at a time. BuildDog does not read a closed pull
+  request from GitHub again, so asking costs nothing, and it finds a reopen
+  or a merge only when BuildDog has learnt of it some other way.
 - With more than 50 to watch, it watches those of the tasks in progress
   first, then In review, Ready and Triage.
 - When BuildDog refuses a watch, the task stays where it is, and the board

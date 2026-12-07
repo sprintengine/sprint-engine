@@ -19,7 +19,7 @@ import type {
 
 import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
-import type { BoardIndex, BoardSettings, Holder, Lane, LimitStop, LimitWait, Task, TaskRow } from './model'
+import { type BoardIndex, type BoardSettings, type Holder, type Lane, type LimitStop, type LimitWait, normaliseUrl, type Task, type TaskRow } from './model'
 import { chatName, limitResumePrompt, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
 import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
@@ -741,6 +741,12 @@ export function createLauncher(deps: LauncherDeps) {
       for (const commit of commits) {
         roots.add(commit.root)
         const { before, after } = commit
+        // A pull request that a task links anew is asked about again, even one that closed.
+        for (const link of after.links) {
+          if (link.kind !== 'pull_request') continue
+          if (before?.links.some((known) => known.kind === 'pull_request' && normaliseUrl(known.url) === normaliseUrl(link.url))) continue
+          deps.pullRequests.relinked(normaliseUrl(link.url))
+        }
         if (watchMatters(before, after)) enqueue({ kind: 'watch' })
         const moved = matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')
         if (moved || after.stopping?.length) {
