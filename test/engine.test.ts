@@ -95,12 +95,18 @@ test('orders are spread out again when midpoints run out', async () => {
   assert.equal(orderAt([], 0), 1024)
 })
 
-test('Done is final', async () => {
+test('the owner can move a task out of Done, and an agent cannot', async () => {
   const { engine } = setup()
   await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
   await engine.move(ROOT, 't1', 'done', undefined, { kind: 'owner' })
-  await rejectsWith(engine.move(ROOT, 't1', 'ready', undefined, { kind: 'owner' }), 'not_allowed')
+  await rejectsWith(engine.move(ROOT, 't1', 'ready', undefined, { kind: 'agent', caller: alice }), 'not_allowed')
   await rejectsWith(engine.review(ROOT, 't1', 'Look', { kind: 'agent', caller: alice }), 'not_allowed')
+  await rejectsWith(engine.take(ROOT, 't1', alice, { ownChat: false }), 'conflict')
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+
+  const moved = await engine.move(ROOT, 't1', 'in_progress', 0, { kind: 'owner' })
+  assert.equal(moved.lane, 'in_progress')
+  assert.match(moved.log.at(-1)?.text ?? '', /Moved to In progress/)
 })
 
 test('two agents taking one task at once: exactly one holds it', async () => {

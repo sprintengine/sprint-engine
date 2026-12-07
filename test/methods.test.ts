@@ -55,10 +55,6 @@ test('moving, editing, archiving and noting a task', async () => {
 test('refusals come back as answers with a code and a sentence', async () => {
   const { fake } = await setup()
   await fake.methods.operate('task.add', { ...ws, title: 'A' })
-  await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'done' })
-  const final = await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'ready' })
-  assert.equal(final.ok, false)
-  assert.equal(!final.ok && final.code, 'not_allowed')
   const missing = await fake.methods.read('task.get', { ...ws, id: 't9' })
   assert.equal(!missing.ok && missing.code, 'not_found')
   const invalid = await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'doing' })
@@ -67,6 +63,17 @@ test('refusals come back as answers with a code and a sentence', async () => {
   assert.equal(!extra.ok && extra.code, 'invalid_params')
   const noWorkspace = await fake.methods.read('board.get', {})
   assert.equal(!noWorkspace.ok && noWorkspace.code, 'invalid_params')
+})
+
+test('the owner’s move out of Done is never refused', async () => {
+  const { fake, engine } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'done' })
+  for (const lane of ['ready', 'done', 'triage', 'done', 'in_review'] as const) {
+    const moved = await fake.methods.operate('task.move', { ...ws, id: 't1', lane })
+    assert.ok(moved.ok, `to ${lane}`)
+  }
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_review')
 })
 
 test('a start time can be set and cleared without a CLI, and makes no scheduled agent', async () => {

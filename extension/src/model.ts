@@ -90,6 +90,12 @@ export type Task = {
   review?: string
   limitWait?: LimitWait
   launch?: Launch
+  /**
+   * The pull requests whose merge has moved this task to Done. A merge moves
+   * a task only once, so a task that the owner moved out of Done afterwards
+   * stays where the owner put it.
+   */
+  merged?: string[]
   archived: boolean
   createdAt: number
   updatedAt: number

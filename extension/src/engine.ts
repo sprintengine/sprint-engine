@@ -323,12 +323,16 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    /** The owner moves a task to a lane, at a place in it (0 is the top). */
+    /**
+     * The owner moves a task to a lane, at a place in it (0 is the top). The
+     * owner's move is never refused, out of Done too. No agent tool moves a
+     * task out of Done: for agents, a fix after Done is a new task.
+     */
     async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
-        if (task.lane === 'done' && lane !== 'done') {
-          throw new OpError('not_allowed', 'Done is final. Add a new task for a fix after Done.')
+        if (actor.kind !== 'owner' && task.lane === 'done' && lane !== 'done') {
+          throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         }
         const before = structuredClone(task)
         moveTo(index, task, lane, at)
@@ -473,7 +477,6 @@ export function createEngine(deps: EngineDeps) {
     async sendBack(root: string, id: string, text: string) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
-        if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
         note(task, { kind: 'owner' }, text)
@@ -537,7 +540,11 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    /** Moves every task that links this pull request to Done, and logs it. */
+    /**
+     * Moves every task that links this pull request to Done, and logs it. A
+     * merge moves a task once: the app may report it again, and a task that
+     * the owner moved out of Done after the merge stays where it is.
+     */
     async markMerged(root: string, url: string) {
       return change(root, async (store, index, commits) => {
         const wanted = normaliseUrl(url)
@@ -545,9 +552,10 @@ export function createEngine(deps: EngineDeps) {
         const moved: Task[] = []
         for (const row of rows) {
           const task = await store.readTask(row.id)
-          if (!task) continue
+          if (!task || task.merged?.includes(wanted)) continue
           const before = structuredClone(task)
           moveTo(index, task, 'done')
+          task.merged = [...(task.merged ?? []), wanted]
           note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
           await save(store, index, commits, before, task)
           moved.push(task)

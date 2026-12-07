@@ -51,6 +51,30 @@ test('a merge reaches a task in review, and is ignored for a task already Done',
   assert.equal((await engine.get(ROOT, 't1')).log.length, notes)
 })
 
+test('a task the owner moved out of Done after its merge stays where the owner put it', async () => {
+  const { engine, owner, settled, pullRequests } = await setup()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
+  pullRequests.merge(PR)
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+
+  await engine.move(ROOT, 't1', 'in_progress', 0, owner)
+  // The app reports the same merge again, as it may after a restart.
+  pullRequests.merge(PR)
+  await settled()
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+
+  // Another pull request on the same task still moves it when it merges.
+  const next = 'https://github.com/owner/repo/pull/43'
+  await engine.link(ROOT, 't1', { kind: 'pull_request', url: next }, owner)
+  pullRequests.merge(next)
+  await settled()
+  const done = await engine.get(ROOT, 't1')
+  assert.equal(done.lane, 'done')
+  assert.deepEqual(done.merged, [PR, next])
+})
+
 test('the next task starts once the chat whose pull request merged stops working', async () => {
   const { engine, owner, settled, pullRequests, chats, fake } = await setup()
   await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })

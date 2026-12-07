@@ -28,8 +28,9 @@ The five lanes mean this:
   request is open stays here.
 - **In review** holds only what you must look at. An agent puts a task here
   and says in one line what it asks you.
-- **Done** is final. A task moves here by itself when its pull request
-  merges. A fix after Done is a new task.
+- **Done** holds finished work. A task moves here by itself when its pull
+  request merges. No agent can move a task out of Done, so for agents a fix
+  after Done is a new task. You can still move a task out of Done yourself.
 
 A feature is a named group of tasks. The board counts each feature's tasks in
 every lane, so a surface can draw its progress.
@@ -117,7 +118,8 @@ that no chat holds goes back to Ready.
 
 When an agent links a pull request, the board asks BuildDog to watch it. When
 BuildDog says it merged, every task that links it moves to Done, and the log
-says so.
+says so. A merge moves a task only once. If you move a task out of Done after
+its pull request merged, the board leaves it where you put it.
 
 ## Where the board is kept
 
