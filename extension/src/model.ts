@@ -36,6 +36,9 @@ export type Note = {
   text: string
 }
 
+/** A chat, as BuildDog names it. */
+export type ChatRef = { workspaceId: string; agentId: string }
+
 /** The chat that holds a task. */
 export type Holder = {
   workspaceId: string
@@ -96,6 +99,12 @@ export type Task = {
    * stays where the owner put it.
    */
   merged?: string[]
+  /**
+   * Chats that the extension started for this task and that the owner took
+   * the task away from. The launcher stops each one, and counts its place
+   * until the stop is confirmed.
+   */
+  stopping?: ChatRef[]
   archived: boolean
   createdAt: number
   updatedAt: number
@@ -125,6 +134,7 @@ export type TaskRow = {
   review?: string
   limitWait?: LimitWait
   launch?: Launch
+  stopping?: ChatRef[]
   pullRequests: string[]
   updatedAt: number
 }
@@ -216,6 +226,7 @@ export function rowOf(task: Task): TaskRow {
   if (task.review) row.review = task.review
   if (task.limitWait) row.limitWait = task.limitWait
   if (task.launch) row.launch = task.launch
+  if (task.stopping?.length) row.stopping = task.stopping
   return row
 }
 

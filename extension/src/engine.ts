@@ -201,13 +201,25 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
+  // A chat that the extension started is stopped once its task is taken away
+  // from it, so that it does not go on working beside the next one.
+  const stopHolderChat = (task: Task): void => {
+    const holder = task.holder
+    if (!holder?.ownChat) return
+    if (task.stopping?.some((chat) => chat.agentId === holder.agentId)) return
+    task.stopping = [...(task.stopping ?? []), { workspaceId: holder.workspaceId, agentId: holder.agentId }]
+  }
+
   // Leaves the lane a task was in: whatever only made sense there goes.
   const leaveLane = (task: Task, to: Lane): void => {
     if (to !== 'ready') {
       delete task.launch
       delete task.limitWait
     }
-    if (to === 'ready' || to === 'triage') delete task.holder
+    if (to === 'ready' || to === 'triage') {
+      stopHolderChat(task)
+      delete task.holder
+    }
     if (to !== 'in_review') delete task.review
   }
 
@@ -494,6 +506,8 @@ export function createEngine(deps: EngineDeps) {
         if (archived) {
           delete task.launch
           delete task.limitWait
+          // Nobody works on an archived task. Done keeps who did the work.
+          if (task.lane !== 'done') stopHolderChat(task)
         }
         note(task, whoOf(actor), archived ? 'Archived the task.' : 'Brought the task back from the archive.')
         await save(store, index, commits, before, task)
@@ -521,6 +535,19 @@ export function createEngine(deps: EngineDeps) {
         else delete task.cli
         if (model) task.model = model
         else delete task.model
+        await save(store, index, commits, before, task)
+        return task
+      })
+    },
+
+    /** Forgets a chat that the launcher stopped, or that stopped by itself. */
+    async clearStopping(root: string, id: string, agentId: string) {
+      return change(root, async (store, index, commits) => {
+        const task = await loadTask(store, index, id)
+        if (!task.stopping?.some((chat) => chat.agentId === agentId)) return task
+        const before = structuredClone(task)
+        task.stopping = task.stopping.filter((chat) => chat.agentId !== agentId)
+        if (task.stopping.length === 0) delete task.stopping
         await save(store, index, commits, before, task)
         return task
       })

@@ -128,11 +128,15 @@ export function createLauncher(deps: LauncherDeps) {
     return new Map(list.map((chat) => [chat.agentId, chat.status]))
   }
 
-  const countRunning = async (index: BoardIndex, now: number): Promise<number> => {
-    const status = await statuses()
+  // A chat counts while it works: one that holds a task, and one that the
+  // owner took a task away from until its stop is confirmed.
+  const countRunning = async (index: BoardIndex, now: number, known?: Map<string, ModuleConversationStatus | 'absent'>): Promise<number> => {
+    const status = known ?? (await statuses())
     const working = new Set<string>()
+    const isWorking = (agentId: string) => WORKING.has(status.get(agentId) ?? 'absent')
     for (const row of index.rows) {
-      if (row.holder?.ownChat && WORKING.has(status.get(row.holder.agentId) ?? 'absent')) working.add(row.holder.agentId)
+      if (row.holder?.ownChat && isWorking(row.holder.agentId)) working.add(row.holder.agentId)
+      for (const chat of row.stopping ?? []) if (isWorking(chat.agentId)) working.add(chat.agentId)
     }
     const launching = index.rows.filter((row) => row.lane === 'ready' && launchIsActive(row, now)).length
     return working.size + launching
@@ -192,14 +196,38 @@ export function createLauncher(deps: LauncherDeps) {
     }
   }
 
+  /**
+   * Stops each chat that the owner took a task away from. A chat that no
+   * longer works, or whose stop BuildDog confirmed, is forgotten; one whose
+   * stop failed keeps its place and is tried again at the next check.
+   */
+  const settleStopping = async (root: string, index: BoardIndex, status: Map<string, ModuleConversationStatus | 'absent'>) => {
+    if (!chats) return
+    for (const row of index.rows) {
+      for (const chat of row.stopping ?? []) {
+        if (WORKING.has(status.get(chat.agentId) ?? 'absent')) {
+          const stopped = await chats.stop(chat)
+          if (!stopped.ok) {
+            deps.log(`Sprint Engine could not stop the chat of task ${row.id}: ${stopped.message}`)
+            continue
+          }
+          status.set(chat.agentId, 'stopped')
+        }
+        await engine.clearStopping(root, row.id, chat.agentId)
+      }
+    }
+  }
+
   const pump = async (root: string): Promise<void> => {
     if (!chats) return
     const now = deps.now()
     const [settings, index] = await Promise.all([engine.settings(root), engine.readIndex(root)])
+    const status = await statuses()
+    await settleStopping(root, index, status)
     await refreshWorkingHolds(root, index, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
-    let running = await countRunning(index, now)
+    let running = await countRunning(index, now, status)
     for (const row of candidates) {
       if (running >= settings.maxAgents) break
       // A task held by a limit waits for the reset and the margin after it.
@@ -300,7 +328,8 @@ export function createLauncher(deps: LauncherDeps) {
           if (before?.links.some((known) => known.url === link.url && known.kind === 'pull_request')) continue
           deps.pullRequests.watch(link.url, after.holder?.workspaceId)
         }
-        if (matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')) {
+        const moved = matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')
+        if (moved || after.stopping?.length) {
           enqueue({ kind: 'pump', root: commit.root })
         }
       }

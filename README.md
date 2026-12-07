@@ -81,6 +81,11 @@ when the board does not pick up Ready tasks by itself.
 When the board cannot start a chat, it says why in the task's log and does not
 try again until you move the task out of Ready and back.
 
+When you move a task back to Ready or Triage, or archive it, while a chat that
+the board started holds it, the board stops that chat. The chat keeps its
+place among the number of agents until BuildDog confirms that it stopped, so a
+retry never runs beside the chat it replaces.
+
 ## Plan limits
 
 Plan limits run out: a session window, a weekly window, sometimes one model
