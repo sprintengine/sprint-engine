@@ -8,6 +8,7 @@ import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/ext
 
 import { moveCard } from '../extension/src/board/state'
 import { type CardContext, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
+import type { BoardView } from '../extension/src/methods'
 import { type Lane, oneLine, type TaskRow } from '../extension/src/model'
 import * as panel from '../extension/src/panel'
 import { sampleBoard } from '../extension/src/panel.check'
@@ -487,4 +488,103 @@ test('one line drops control and format characters, and never splits a surrogate
   assert.ok(cut.length <= 6)
   assert.equal(cut, '😀😀…')
   assert.doesNotMatch(cut, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+})
+
+// --- A big board -----------------------------------------------------------------
+
+/** A tree's nodes and bytes, counted as BuildDog's catalogue counts them before it draws. */
+function cost(tree: PanelTreeNode | null): { nodes: number; bytes: number } {
+  let nodes = 0
+  let bytes = 0
+  const walk = (node: PanelTreeNode | string) => {
+    nodes += 1
+    if (typeof node === 'string') {
+      bytes += 8 + node.length
+      return
+    }
+    bytes += 32 + JSON.stringify(node.props).length
+    for (const child of node.children) walk(child)
+  }
+  if (tree) walk(tree)
+  return { nodes, bytes }
+}
+
+/** A board of `perLane` tasks in each lane, every card as costly as a card can be. */
+function bigBoard(perLane: number, now = Date.now()): BoardView {
+  const board = sampleBoard(now)
+  const long = (words: string, length: number) => words.repeat(Math.ceil(length / words.length)).slice(0, length)
+  let n = 0
+  for (const lane of board.lanes) {
+    lane.tasks = Array.from({ length: perLane }, () => {
+      n += 1
+      return {
+        id: `t${n}`,
+        title: long(`Task ${n} with a title that runs on `, 200),
+        lane: lane.lane,
+        order: n,
+        archived: false,
+        featureId: 'f1',
+        holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: 'claude-code', model: 'claude-opus-5-5', ownChat: true },
+        note: long(`A note from the agent about task ${n} `, 160),
+        review: long('A question for the owner ', 200),
+        pullRequests: [`https://github.com/example/app/pull/${10_000 + n}`],
+        mockup: true,
+        limitWait: { cli: 'claude-code', until: now + 3_600_000, since: now },
+        laneSince: now - n * 60_000,
+        updatedAt: now,
+      } satisfies TaskRow
+    })
+  }
+  board.working = board.lanes.flatMap((lane) => lane.tasks.map((task) => task.id))
+  return board
+}
+
+test('a board of 2,000 tasks draws inside the catalogue’s limits, with each lane’s real count and the rest named in its foot', async () => {
+  const big = bigBoard(400)
+  const view = await mountPanel(panel, { manifest, panelId: 'board', results: { 'worker.read': () => ({ ok: true, result: big }) } })
+  await view.settled()
+  assert.deepEqual(view.errors, [])
+  const drawn = cost(view.tree())
+  assert.ok(drawn.nodes < 5000, `${drawn.nodes} nodes`)
+  assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
+  const lanes = nodes(view.tree(), 'Lane')
+  assert.deepEqual(lanes.map((lane) => [lane.props.id, lane.props.count, nodes(lane, 'BoardCard').length]), [
+    ['triage', 400, 100],
+    ['ready', 400, 100],
+    ['in_progress', 400, 100],
+    ['in_review', 400, 100],
+    ['done', 400, 50],
+  ])
+  assert.equal(view.findAll({ type: 'Text', text: '300 more tasks are not shown.' }).length, 4)
+  assert.ok(view.find({ type: 'Text', text: '350 older tasks are not shown.' }))
+  // Done draws the tasks that entered it last, newest first.
+  const done = lanes[4]
+  const since = nodes(done ?? null, 'BoardCard').map((card) => Number(String(card.props.id).slice(1)))
+  assert.deepEqual(since.slice(0, 3), [1601, 1602, 1603])
+  await view.unmount()
+})
+
+test('a card moved into Done goes on top, and a drop in a cut lane lands beside the card it was dropped by', async () => {
+  const { engine, owner, view, advance } = await open()
+  for (let i = 1; i <= 103; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
+  await engine.add(ROOT, { title: 'Finished', lane: 'in_progress' }, owner)
+  await engine.move(ROOT, 't104', 'done', 0, owner)
+  await view.post('board.changed', {})
+  await view.settled()
+  assert.equal(cardsIn(view, 'triage').length, 100)
+  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, 103)
+
+  // Below the last card drawn is just after it, not after the three that are not drawn.
+  await view.move({ label: 'T1' }, { index: 99 })
+  await view.settled()
+  assert.deepEqual(moveCalls(view)[0], { id: 't1', lane: 'triage', index: 99 })
+  assert.equal((await engine.list(ROOT))[99]?.title, 'T1')
+
+  advance(60_000)
+  await view.move({ label: 'T2' }, { toLaneId: 'done', index: 1 })
+  assert.deepEqual(cardsIn(view, 'done'), ['T2', 'Finished'], 'the card is drawn on top of Done at once')
+  await view.settled()
+  assert.deepEqual(moveCalls(view)[1], { id: 't2', lane: 'done', index: undefined })
+  assert.deepEqual(cardsIn(view, 'done'), ['T2', 'Finished'])
+  await view.unmount()
 })

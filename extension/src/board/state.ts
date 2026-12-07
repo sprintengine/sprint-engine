@@ -13,7 +13,7 @@ import type { BoardMove } from '@builddog/extension-sdk/components'
 
 import type { BoardView, SprintMethods } from '../methods'
 import { LANES, type Lane, type TaskRow } from '../model'
-import { addIsIn, drawnLanes, type Lanes, type PendingAdd, type PendingMove, placeAmongAll } from './view'
+import { addIsIn, cardsToDraw, drawnLanes, type Lanes, type PendingAdd, type PendingMove, placeAmongAll } from './view'
 
 type Answer<R> = { ok: true; result: R } | { ok: false; code: string; message: string }
 type Params<M extends keyof SprintMethods> = Omit<SprintMethods[M]['params'], 'workspaceId'>
@@ -126,9 +126,20 @@ export function moveCard(move: BoardMove): void {
   let sent: PendingMove | null = null
   update(pendingMoves, (old) => {
     const now = drawnLanes(view, old, read(pendingAdds))
-    const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => isShown(row, feature))
+    const holder = LANES.find((each) => now[each].some((row) => row.id === move.cardId))
+    if (!holder) return old
+    // Done is drawn newest first, so a card moved into it goes on top, and
+    // a move within it has no place to keep.
+    if (lane === 'done') {
+      if (holder === 'done') return old
+      const newest = Math.max(0, ...now.done.map((row) => row.laneSince ?? 0))
+      sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1) }
+      return [...old, sent]
+    }
+    const drawn = new Set(cardsToDraw(lane, now[lane].filter((row) => isShown(row, feature))).rows.map((row) => row.id))
+    const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => drawn.has(row.id))
     if (index === null) return old
-    sent = { seq: ++moveSeq, id: move.cardId, lane, index }
+    sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now() }
     return [...old, sent]
   })
   if (sent) send(sent)
@@ -138,7 +149,7 @@ function send(move: PendingMove): void {
   moving = moving.then(async () => {
     // A move dropped after an earlier one was refused is never sent.
     if (!read(pendingMoves).some((each) => each.seq === move.seq)) return
-    const answer = await call('task.move', { id: move.id, lane: move.lane, index: move.index })
+    const answer = await call('task.move', { id: move.id, lane: move.lane, ...(move.index === undefined ? {} : { index: move.index }) })
     if (answer.ok) {
       update(pendingMoves, (list) => list.map((each) => (each.seq === move.seq ? { ...each, settledAt: started } : each)))
     } else {

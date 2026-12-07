@@ -17,12 +17,45 @@ export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
   done: { icon: 'lifecycle-done', emptyText: 'Nothing is finished yet.' },
 }
 
+// --- How many cards a lane draws ---------------------------------------------
+//
+// BuildDog refuses a render of more than 5,000 nodes or 512 KiB, and then
+// keeps the panel's last good render without a word. A card with all of its
+// marks, a long title and a long note costs about ten nodes and 700 bytes, so
+// the board draws at most a few hundred cards: the newest ones in Done, and
+// the first ones in every other lane, with the lane's real count and a
+// sentence in its foot for the rest.
+
+/** The cards that Done draws: the tasks that entered it last. */
+export const DONE_SHOWN = 50
+/** The cards that every other lane draws, in the owner's order. */
+export const LANE_SHOWN = 100
+
+/** What a lane draws of its tasks, and how many it leaves out. */
+export function cardsToDraw(lane: Lane, rows: readonly TaskRow[]): { rows: TaskRow[]; hidden: number } {
+  if (lane === 'done') {
+    const newest = [...rows].sort((a, b) => (b.laneSince ?? 0) - (a.laneSince ?? 0))
+    return { rows: newest.slice(0, DONE_SHOWN), hidden: Math.max(0, rows.length - DONE_SHOWN) }
+  }
+  return { rows: rows.slice(0, LANE_SHOWN), hidden: Math.max(0, rows.length - LANE_SHOWN) }
+}
+
+/** The sentence in a lane's foot for the tasks that it does not draw. */
+export function hiddenWords(lane: Lane, hidden: number): string {
+  const one = hidden === 1
+  const which = lane === 'done' ? 'older' : 'more'
+  return `${hidden} ${which} ${one ? 'task is' : 'tasks are'} not shown.`
+}
+
 /** A move that the panel sent to the worker, with the place it asked for among all of the lane's tasks. */
 export type PendingMove = {
   seq: number
   id: string
   lane: Lane
-  index: number
+  /** The place among all of the lane's tasks; none for Done, which is drawn newest first. */
+  index?: number
+  /** When the person made the move: a card moved into Done is drawn as its newest. */
+  at: number
   /** How many board reads had started when the worker answered; a later read shows the move. */
   settledAt?: number
 }
@@ -68,28 +101,30 @@ export function drawnLanes(view: BoardView, moves: readonly PendingMove[], adds:
       ...(add.featureId ? { featureId: add.featureId } : {}),
     })
   }
-  for (const move of moves) applyMove(lanes, move.id, move.lane, move.index)
+  for (const move of moves) applyMove(lanes, move)
   return lanes
 }
 
-/** Takes the card out of whichever lane holds it, found by its id, and puts it at `index` in `lane`. */
-function applyMove(lanes: Lanes, id: string, lane: Lane, index: number): void {
+/** Takes the card out of whichever lane holds it, found by its id, and puts it at its place in the lane it moved to. */
+function applyMove(lanes: Lanes, move: PendingMove): void {
   let row: TaskRow | undefined
   for (const each of LANES) {
-    const at = lanes[each].findIndex((known) => known.id === id)
+    const at = lanes[each].findIndex((known) => known.id === move.id)
     if (at !== -1) [row] = lanes[each].splice(at, 1)
   }
   if (!row) return
-  const target = lanes[lane]
-  target.splice(Math.max(0, Math.min(index, target.length)), 0, { ...row, lane })
+  const target = lanes[move.lane]
+  const moved = row.lane === move.lane ? row : { ...row, lane: move.lane, laneSince: move.at }
+  const index = move.index ?? target.length
+  target.splice(Math.max(0, Math.min(index, target.length)), 0, moved)
 }
 
 /**
  * The place among all of a lane's tasks for a card that the person dropped at
- * `index` among the cards they could see. With a feature chosen the lane shows
- * only that feature's cards, so the card lands before the card it was dropped
- * above, or after the last one it was dropped below. Null for a card the lanes
- * do not hold.
+ * `index` among the cards they could see. A lane shows only the chosen
+ * feature's cards, and only so many of them, so the card lands before the
+ * card it was dropped above, or after the last one it was dropped below.
+ * Null for a card the lanes do not hold.
  */
 export function placeAmongAll(lanes: Lanes, id: string, lane: Lane, index: number, shown: (row: TaskRow) => boolean): number | null {
   if (!LANES.some((each) => lanes[each].some((row) => row.id === id))) return null

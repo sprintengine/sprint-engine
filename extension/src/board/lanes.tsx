@@ -12,6 +12,7 @@ import {
   Lane,
   LaneFoot,
   RelativeTime,
+  Stack,
   Text,
   env,
   read,
@@ -21,7 +22,7 @@ import {
 import type { BoardView } from '../methods'
 import { LANES, type TaskRow } from '../model'
 import { addTask, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
-import { type CardContext, cardTitle, type FooterPart, footerOf, LANE_LOOK, type Lanes, supportingLine } from './view'
+import { type CardContext, cardsToDraw, cardTitle, type FooterPart, footerOf, hiddenWords, LANE_LOOK, type Lanes, supportingLine } from './view'
 
 function Part({ part }: { part: FooterPart }) {
   switch (part.kind) {
@@ -72,28 +73,43 @@ export function TaskBoard({ view, lanes, shown }: { view: BoardView; lanes: Lane
   const titles = new Map(view.lanes.map((lane) => [lane.lane, lane.title]))
   return (
     <Board label={`Tasks of ${view.project}`} onMove={moveCard}>
-      {LANES.map((lane) => (
-        <Lane key={lane} id={lane} title={titles.get(lane) ?? lane} icon={LANE_LOOK[lane].icon} emptyText={LANE_LOOK[lane].emptyText}>
-          {lanes[lane]
-            .filter((row) => isShown(row, shown))
-            .map((row) => (
+      {LANES.map((lane) => {
+        const all = lanes[lane].filter((row) => isShown(row, shown))
+        const { rows, hidden } = cardsToDraw(lane, all)
+        const more = hidden > 0 ? <Text muted>{hiddenWords(lane, hidden)}</Text> : null
+        return (
+          <Lane
+            key={lane}
+            id={lane}
+            title={titles.get(lane) ?? lane}
+            count={all.length}
+            icon={LANE_LOOK[lane].icon}
+            emptyText={LANE_LOOK[lane].emptyText}
+          >
+            {rows.map((row) => (
               <TaskCard key={row.id} row={row} context={context} selected={selected === row.id} />
             ))}
-          {lane === 'triage' ? (
-            <LaneFoot>
-              <Input
-                label="Add a task to Triage"
-                labelHidden
-                placeholder="Add a task"
-                maxLength={200}
-                value={read(taskDraft)}
-                onChange={(text) => set(taskDraft, text)}
-                onSubmit={addTask}
-              />
-            </LaneFoot>
-          ) : null}
-        </Lane>
-      ))}
+            {lane === 'triage' ? (
+              <LaneFoot>
+                <Stack gap="xs">
+                  {more}
+                  <Input
+                    label="Add a task to Triage"
+                    labelHidden
+                    placeholder="Add a task"
+                    maxLength={200}
+                    value={read(taskDraft)}
+                    onChange={(text) => set(taskDraft, text)}
+                    onSubmit={addTask}
+                  />
+                </Stack>
+              </LaneFoot>
+            ) : more ? (
+              <LaneFoot>{more}</LaneFoot>
+            ) : null}
+          </Lane>
+        )
+      })}
     </Board>
   )
 }

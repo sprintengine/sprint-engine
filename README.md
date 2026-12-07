@@ -258,6 +258,10 @@ moves like the app's own boards in light and dark. Its source is
   say what an empty lane means. A card moves by drag, or by Option and an
   arrow key (Alt off macOS), to any lane, Done included, because the owner
   may move a task anywhere. A field at the foot of Triage adds a task.
+- A lane draws at most 100 cards, and Done draws the 50 tasks that entered
+  it last, newest first. Each lane's count is its real total, and its foot
+  says how many tasks it does not show. BuildDog refuses a render of more
+  than 5,000 nodes or 512 KiB, and a board of every card would pass both.
 - A card shows the title and one supporting line: the question for you in
   review, why the board could not start a chat for it, or else its latest
   note. Its footer shows the agent's CLI as its mark with the model in the
