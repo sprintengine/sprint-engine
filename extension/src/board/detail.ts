@@ -8,6 +8,11 @@
 // 200 notes of 4,000, so the drawer cuts what it draws: the body to a length
 // that Markdown takes, a bounded number of links and of the newest notes, each
 // cut short, with a sentence for the rest. The full text stays in the task.
+//
+// BuildDog measures a render as the JSON of its props, where a control
+// character or a lone half of a surrogate pair is written six characters
+// long. So the drawer drops those before it cuts anything, and the costliest
+// character left is one that JSON writes two characters long, such as a quote.
 
 import type { IconName } from '@builddog/extension-sdk/components'
 
@@ -31,11 +36,24 @@ export const NOTE_TEXT_MAX = 400
 export const DRAWER_TITLE_MAX = 200
 /** The characters of the review request. */
 export const REVIEW_MAX = 200
+/** The characters of the words that say who wrote a note. */
+const WHO_MAX = 120
 /** The longest address that a Link takes. */
 const HREF_MAX = 2048
 
+/**
+ * Text as the drawer draws it on more than one line: without control
+ * characters, except the line break and the tab, and without lone halves of a
+ * surrogate pair. A carriage return goes too, so a Windows line end becomes a
+ * plain one.
+ */
+export function drawable(text: string): string {
+  return text.replace(/(?![\n\t])\p{Cc}|\p{Cs}/gu, '')
+}
+
 /** The body as the drawer draws it, and whether it was cut. */
-export function bodyToDraw(body: string): { text: string; cut: boolean } {
+export function bodyToDraw(raw: string): { text: string; cut: boolean } {
+  const body = drawable(raw)
   if (body.length <= BODY_SHOWN) return { text: body, cut: false }
   // Cut on a line break where one is near, so that a block of Markdown is not split in its middle.
   let end = BODY_SHOWN
@@ -77,7 +95,8 @@ export type LinkPart = {
 function targetOf(url: string): LinkTarget {
   const chat = chatTarget(url)
   if (chat) return { kind: 'chat', chat }
-  if (/^https?:\/\//i.test(url) && url.length <= HREF_MAX) return { kind: 'href', href: url }
+  // An address that holds a character that JSON writes long is not drawn as a link, and only its words are shown.
+  if (/^https?:\/\//i.test(url) && url.length <= HREF_MAX && !/\p{Cc}|\p{Cs}/u.test(url)) return { kind: 'href', href: url }
   return { kind: 'none' }
 }
 
@@ -145,8 +164,8 @@ export function whoOf(who: Who): WhoPart {
   if (who.kind === 'engine') return { kind: 'words', text: 'Sprint Engine' }
   // An agent's entry always reads as an agent's, whatever its chat is called.
   if (who.unverified || !who.cliId) {
-    const text = describeWho(who)
-    return { kind: 'words', text: text.charAt(0).toUpperCase() + text.slice(1).replace(/, in the chat named .*$/, '') }
+    const text = oneLine(describeWho(who).replace(/, in the chat named .*$/, ''), WHO_MAX)
+    return { kind: 'words', text: text.charAt(0).toUpperCase() + text.slice(1) }
   }
   return { kind: 'agent', cli: oneLine(who.cliId, 64) }
 }

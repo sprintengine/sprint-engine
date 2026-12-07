@@ -43,6 +43,7 @@ import {
   BODY_EDIT_MAX,
   bodyToDraw,
   DRAWER_TITLE_MAX,
+  drawable,
   hiddenLinkWords,
   hiddenNoteWords,
   type LinkPart,
@@ -151,7 +152,7 @@ function TaskMenu({ task }: { task: Task }) {
 
 /** The form for the title and the body, in the body's place. A body too long for a Textarea keeps its text and is not edited here. */
 function EditForm({ task, draft }: { task: Task; draft: { title: string; body: string } }) {
-  const bodyEditable = task.body.length <= BODY_EDIT_MAX
+  const bodyEditable = drawable(task.body).length <= BODY_EDIT_MAX
   const save = () => saveEdit(task.id, bodyEditable)
   return (
     <Stack gap="sm">

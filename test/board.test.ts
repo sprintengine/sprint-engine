@@ -6,6 +6,7 @@ import { test } from 'node:test'
 
 import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
+import { BODY_SHOWN, bodyToDraw } from '../extension/src/board/detail'
 import { moveCard } from '../extension/src/board/state'
 import { askDelete, closeDelete, closeDrawer, closeTask, openArchive, openTaskDrawer, writeReply } from '../extension/src/board/task-state'
 import {
@@ -524,27 +525,36 @@ function cost(tree: PanelTreeNode | null): { nodes: number; bytes: number } {
 }
 
 /**
+ * Text of `length` characters, each of which BuildDog's measure counts twice,
+ * because the measure is the JSON of the props: quotes and backslashes. These
+ * are the costliest characters that the panel keeps. A control character or a
+ * lone half of a surrogate pair costs six, and the panel drops them.
+ */
+const costly = (length: number): string => '"\\'.repeat(Math.ceil(length / 2)).slice(0, length)
+/** The same for a body, which also keeps its line breaks and tabs, each of which JSON writes two characters long. */
+const costlyBody = (length: number): string => '"\\\n\t'.repeat(Math.ceil(length / 4)).slice(0, length)
+
+/**
  * A board of `perLane` tasks in each lane, every card as costly as a card can
  * be: each field that reaches a card holds the most that the worker accepts,
- * in characters that JSON doubles ("), and every mark is on. It has
+ * in the costliest characters that the panel keeps, and every mark is on. It has
  * `featureCount` features, each with the longest name, and the tasks are
  * spread over them.
  */
 function bigBoard(perLane: number, now = Date.now(), featureCount = FEATURES_SHOWN + 30): BoardView {
   const board = sampleBoard(now)
-  const quotes = (length: number) => '"'.repeat(length)
   // Ids are 1 to 128 of these characters (validate.agentId).
   const id128 = `a${'b'.repeat(127)}`
   const template = board.features[0]
   assert.ok(template)
-  board.features = Array.from({ length: featureCount }, (_, i) => ({ ...template, id: `f${i + 1}`, name: quotes(LIMITS.featureName) }))
+  board.features = Array.from({ length: featureCount }, (_, i) => ({ ...template, id: `f${i + 1}`, name: costly(LIMITS.featureName) }))
   let n = 0
   for (const lane of board.lanes) {
     lane.tasks = Array.from({ length: perLane }, () => {
       n += 1
       return {
         id: `t${n}`,
-        title: quotes(LIMITS.title),
+        title: costly(LIMITS.title),
         lane: lane.lane,
         order: n,
         archived: false,
@@ -552,10 +562,10 @@ function bigBoard(perLane: number, now = Date.now(), featureCount = FEATURES_SHO
         holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: id128, model: id128, ownChat: true },
         cli: id128,
         model: id128,
-        note: quotes(LIMITS.rowNote),
-        review: quotes(LIMITS.review),
+        note: costly(LIMITS.rowNote),
+        review: costly(LIMITS.review),
         // A launch failure is the app's message, of any length.
-        launch: { at: now, commandId: 'c', failed: quotes(5000) },
+        launch: { at: now, commandId: 'c', failed: costly(5000) },
         // Triage shows the feature's name where other lanes show a pull request.
         pullRequests: lane.lane === 'triage' ? [] : [`https://github.com/example/app/pull/${'9'.repeat(280)}`, 'https://github.com/example/app/pull/999999999'],
         mockup: true,
@@ -601,31 +611,30 @@ test('a board of 2,000 tasks and 70 features draws inside the catalogue’s limi
 
 /**
  * The costliest task that a drawer can show, in `lane`: every field holds the
- * most that the worker accepts, in characters that JSON doubles, with every
- * link that a task keeps and every note that its log keeps.
+ * most that the worker accepts, in the costliest characters that the panel
+ * keeps, with every link that a task keeps and every note that its log keeps.
  */
 function biggestDetail(row: TaskRow, now = Date.now()): TaskDetail {
-  const quotes = (length: number) => '"'.repeat(length)
   const id128 = `a${'b'.repeat(127)}`
   // Links are drawn pull requests first, and a pull request's address is short,
   // so the costliest links are the others, each with the longest address.
   const links = Array.from({ length: LIMITS.links }, (_, i) => ({
     kind: i % 2 === 0 ? ('mockup' as const) : ('other' as const),
-    url: `https://example.com/${i}/${quotes(LIMITS.url - 30)}`,
-    title: quotes(LIMITS.linkTitle),
+    url: `https://example.com/${i}/${costly(LIMITS.url - 30)}`,
+    title: costly(LIMITS.linkTitle),
     addedAt: now,
   }))
   const log: Note[] = Array.from({ length: LIMITS.notes }, (_, i) => ({
     at: now - i * 60_000,
-    who: i % 2 === 0 ? { kind: 'agent', cliId: id128, name: quotes(60) } : { kind: 'owner' },
-    text: quotes(LIMITS.note),
+    who: i % 2 === 0 ? { kind: 'agent', cliId: id128, name: costly(60) } : { kind: 'owner' },
+    text: costly(LIMITS.note),
     written: true,
   }))
   return {
     task: {
       id: row.id,
-      title: quotes(LIMITS.title),
-      body: quotes(LIMITS.body),
+      title: costly(LIMITS.title),
+      body: costlyBody(LIMITS.body),
       lane: row.lane,
       order: row.order,
       links,
@@ -636,13 +645,13 @@ function biggestDetail(row: TaskRow, now = Date.now()): TaskDetail {
       model: id128,
       // A start at a set time draws the time field too.
       start: { kind: 'at', at: now + 86_400_000 },
-      review: quotes(LIMITS.review),
+      review: costly(LIMITS.review),
       archived: false,
       createdAt: now,
       updatedAt: now,
     },
     closed: [],
-    chatName: quotes(500),
+    chatName: costly(500),
   }
 }
 
@@ -667,8 +676,8 @@ test('a full board with the largest drawer open still draws inside the catalogue
     openTaskDrawer(row.id)
     await view.settled()
     // The longest answer that the person can write to a task in review, and the dialog that asks before a delete.
-    if (lane === 'in_review') writeReply(row.id, '"'.repeat(LIMITS.note))
-    askDelete(row.id, '"'.repeat(LIMITS.title))
+    if (lane === 'in_review') writeReply(row.id, costly(LIMITS.note))
+    askDelete(row.id, costly(LIMITS.title))
     await view.settled()
     assert.equal(view.valueOf({ type: 'Drawer' }), true)
     assert.deepEqual(view.errors, [], lane)
@@ -683,6 +692,57 @@ test('a full board with the largest drawer open still draws inside the catalogue
     closeTask(row.id)
     await view.unmount()
   }
+})
+
+test('characters that JSON writes six characters long are dropped, so a board and a drawer of them stay inside the limits', async () => {
+  // A lone half of a surrogate pair and a control character each cost six in BuildDog's measure.
+  const lone = (length: number) => '\uD800'.repeat(length)
+  const big = bigBoard(400)
+  for (const lane of big.lanes) {
+    for (const task of lane.tasks) {
+      task.title = lone(LIMITS.title)
+      task.note = lone(LIMITS.rowNote)
+      task.review = lone(LIMITS.review)
+    }
+  }
+  for (const feature of big.features) feature.name = lone(LIMITS.featureName)
+  const row = big.lanes[3]?.tasks[0]
+  assert.ok(row)
+  const detail = biggestDetail(row)
+  detail.task.title = lone(LIMITS.title)
+  detail.task.body = '\u0001'.repeat(BODY_SHOWN)
+  detail.task.review = lone(LIMITS.review)
+  for (const link of detail.task.links) link.title = lone(LIMITS.linkTitle)
+  for (const note of detail.task.log) note.text = '\u0001'.repeat(LIMITS.note)
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    results: {
+      'worker.read': (params: unknown) => {
+        const { method } = params as { method: string }
+        if (method === 'task.detail') return { ok: true, result: detail }
+        return { ok: true, result: big }
+      },
+    },
+  })
+  await view.settled()
+  openTaskDrawer(row.id)
+  await view.settled()
+  assert.deepEqual(view.errors, [])
+  const drawn = cost(view.tree())
+  assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
+  assert.ok(drawn.nodes < 5000, `${drawn.nodes} nodes`)
+  const json = JSON.stringify(view.tree())
+  assert.ok(!/\\u(?:d8|00)/i.test(json), 'no escaped character is left in the render')
+  // A body of nothing but control characters draws no Markdown at all.
+  assert.equal(view.findAll({ type: 'Markdown' }).length, 0)
+  closeTask(row.id)
+  await view.unmount()
+})
+
+test('the drawer drops control characters other than line breaks and tabs, and lone halves of a surrogate pair, from what it draws', () => {
+  assert.deepEqual(bodyToDraw('a\u0001b\r\n\tc\uD800d\uD83D\uDE00'), { text: 'ab\n\tcd\uD83D\uDE00', cut: false })
+  assert.equal(oneLine('a\uDC00b\u200Dc', 10), 'ab\u200Dc')
 })
 
 test('a full board with the longest archive open in the drawer still draws inside the catalogue’s limits', async () => {

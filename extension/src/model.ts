@@ -308,8 +308,8 @@ export function rowOf(task: Task): TaskRow {
 
 /**
  * Text on one line, for a card or a row: runs of white space become one
- * space, and control characters are dropped, because one takes six bytes in
- * stored JSON. So are the bidi embeddings, overrides and isolates, the
+ * space, and control characters and lone halves of a surrogate pair are
+ * dropped, because JSON writes each of them six characters long. So are the bidi embeddings, overrides and isolates, the
  * zero-width space, the word joiner and the byte order mark, which let a
  * writer reverse or hide text. The zero-width joiner and non-joiner stay,
  * because Persian, Indic scripts and joined emoji need them. Text longer than `max`
@@ -321,7 +321,7 @@ export function oneLine(text: string, max: number): string {
   const flat = text
     .replace(/[\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/gu, '')
     .replace(/\s+/gu, ' ')
-    .replace(/\p{Cc}/gu, '')
+    .replace(/\p{Cc}|\p{Cs}/gu, '')
     .trim()
   if (flat.length <= max) return flat
   let cut = ''

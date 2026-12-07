@@ -10,7 +10,7 @@ import { type AgentChoice, atom, host, read, set, update } from '@builddog/exten
 
 import type { StartInput, TaskDetail } from '../methods'
 import type { Lane, TaskRow } from '../model'
-import type { ChatTarget } from './detail'
+import { type ChatTarget, drawable } from './detail'
 import { agentSaving, call, isMine, moveTaskTo, refresh, report } from './state'
 
 /**
@@ -169,7 +169,7 @@ export async function sendBack(id: string): Promise<void> {
 }
 
 export function writeReply(id: string, text: string): void {
-  set(reply, { id, text })
+  set(reply, { id, text: drawable(text) })
 }
 
 /** Archives a task, or brings it back. An archived task leaves the board, so its drawer closes. */
@@ -184,17 +184,21 @@ export async function archiveTask(id: string, archived: boolean): Promise<void> 
   void readDetail()
 }
 
-/** Opens the drawer's form for the task's title and body. */
+/**
+ * Opens the drawer's form for the task's title and body. The form holds the
+ * text as the drawer would draw it, so a character that JSON writes long never
+ * reaches the render.
+ */
 export function startEdit(id: string, title: string, body: string): void {
-  set(editing, { id, title, body })
+  set(editing, { id, title: drawable(title), body: drawable(body) })
 }
 
 export function editTitle(id: string, title: string): void {
-  update(editing, (now) => (now?.id === id ? { ...now, title } : now))
+  update(editing, (now) => (now?.id === id ? { ...now, title: drawable(title) } : now))
 }
 
 export function editBody(id: string, body: string): void {
-  update(editing, (now) => (now?.id === id ? { ...now, body } : now))
+  update(editing, (now) => (now?.id === id ? { ...now, body: drawable(body) } : now))
 }
 
 export function cancelEdit(id: string): void {
@@ -214,7 +218,7 @@ export async function saveEdit(id: string, bodyEditable: boolean): Promise<void>
   const task = shown.detail.task
   const change: { title?: string; body?: string } = {}
   if (title !== task.title) change.title = title
-  if (bodyEditable && draft.body !== task.body) change.body = draft.body
+  if (bodyEditable && draft.body !== drawable(task.body)) change.body = draft.body
   if (change.title !== undefined || change.body !== undefined) {
     const answer = await call('task.edit', { id, ...change })
     if (!answer.ok) {
