@@ -321,8 +321,6 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
-  // A chat that the extension started is stopped once its task is taken away
-  // from it, so that it does not go on working beside the next one.
   // Refuses an action of the owner's that only makes sense while the task is
   // in `lane` and not archived, when the task has changed since the owner saw it.
   const stillIn = (task: Task, lane: Lane, done: string): void => {
@@ -330,6 +328,8 @@ export function createEngine(deps: EngineDeps) {
     if (task.lane !== lane) throw new OpError('conflict', `Task ${task.id} is in ${LANE_TITLES[task.lane]} now, so it was not ${done}.`)
   }
 
+  // A chat that the extension started is stopped once its task is taken away
+  // from it, so that it does not go on working beside the next one.
   const stopHolderChat = (task: Task): void => {
     const holder = task.holder
     if (!holder?.ownChat) return
@@ -719,12 +719,9 @@ export function createEngine(deps: EngineDeps) {
     /**
      * The owner sends a task back from review with a note. A task that a chat
      * holds goes back to In progress, for that chat; one that nobody holds
-     * goes back to Ready.
-     */
-    /**
-     * The owner's answer to a task in review. It is refused when the task left
-     * review, or was archived, after the owner read it, so that a late answer
-     * cannot reopen work that is done.
+     * goes back to Ready. It is refused when the task left review, or was
+     * archived, after the owner read it, so that a late answer cannot reopen
+     * work that is done.
      */
     async sendBack(root: string, id: string, text: string) {
       return change(root, async (store, index, commits) => {
