@@ -47,6 +47,9 @@ export type Caller = {
   name?: string
 }
 
+const UNVERIFIED_ADD =
+  'BuildDog could not verify which chat made this call. Such a call can add a task to Triage with a title and a body, but without links or a feature.'
+
 const UNVERIFIED =
   'BuildDog could not verify which chat made this call. Such a call can list and read the board and add a task to Triage, but nothing more.'
 
@@ -397,7 +400,11 @@ export function createEngine(deps: EngineDeps) {
         const lane = input.lane ?? 'triage'
         const allowed: readonly Lane[] =
           actor.kind !== 'agent' ? ['triage', 'ready', 'in_progress'] : actor.caller.verified ? ['triage', 'in_progress'] : ['triage']
-        if (actor.kind === 'agent' && !actor.caller.verified && lane !== 'triage') throw new OpError('not_allowed', UNVERIFIED)
+        // An anonymous caller adds a title and a body to Triage, and nothing
+        // more: no links, which the index keeps, and no new feature.
+        if (actor.kind === 'agent' && !actor.caller.verified && (lane !== 'triage' || input.links?.length || input.feature)) {
+          throw new OpError('not_allowed', UNVERIFIED_ADD)
+        }
         if (!allowed.includes(lane)) {
           throw new OpError(
             'not_allowed',
@@ -731,6 +738,22 @@ export function createEngine(deps: EngineDeps) {
         else delete task.model
         await save(store, index, commits, before, task)
         return task
+      })
+    },
+
+    /**
+     * Deletes an archived task for good: its record, then its row. The record
+     * goes first, so that a failed second write leaves a row without a record,
+     * which the next read drops, and never a record that comes back.
+     */
+    async deleteArchived(root: string, id: string): Promise<{ id: string }> {
+      return change(root, async (store, index) => {
+        const task = await loadTask(store, index, id)
+        if (!task.archived) throw new OpError('not_allowed', `Task ${id} is not archived. Archive it first, then delete it for good.`)
+        await store.deleteTask(id)
+        index.rows = index.rows.filter((row) => row.id !== id)
+        await store.writeIndex(index)
+        return { id }
       })
     },
 

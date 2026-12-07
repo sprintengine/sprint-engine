@@ -59,8 +59,9 @@ tool does not take, is answered with a sentence that says what to change.
 
 A chat that BuildDog started proves who it is with its launch token. Any
 other caller, such as an agent in a plain terminal, only claims its ids. Such
-a caller can list and read the board and add a task to Triage, but it cannot
-hold a task, add a note or a link, or ask for review. Its entries in a task's
+a caller can list and read the board, and it can add a task to Triage with a
+title and a body. It cannot give that task links or a feature, hold a task,
+add a note or a link, or ask for review. Its entries in a task's
 log say that BuildDog could not verify it. An agent's entries always read as
 an agent's, whatever its chat is called.
 
@@ -160,7 +161,9 @@ keeps at most 20 links, of which at most 10 are pull requests, and a pull
 request's address is an https address of at most 300 characters. A task's log
 keeps its 200 most recent notes and says how many older ones were dropped. The
 index grows with the number of tasks that are not archived. When it is full,
-the board says so, and archiving tasks in Done makes room.
+the board says so, and archiving tasks in Done makes room. The list of
+archived tasks has the same cap. When it is full, deleting archived tasks for
+good makes room.
 
 A change writes the task first and the index second. If the second write
 fails, or the worker stops between the two, the task's own record wins: the
@@ -215,7 +218,8 @@ takes the `workspaceId` the surface is open in:
   their counts per lane, the settings, how many chats are working, and which
   CLIs may wait for a limit to reset.
 - `task.get` (read), `task.add`, `task.edit`, `task.move` (with a lane and a
-  place in it), `task.archive`, `task.note`, `task.link`, `task.send-back`,
+  place in it), `task.archive`, `task.delete` (an archived task, for good),
+  `task.note`, `task.link`, `task.send-back`,
   `task.set-start` (a time, the limit's reset, or none) and `task.set-agent`
   (a CLI and model).
 - `feature.list` (read), `feature.add` and `feature.edit`.

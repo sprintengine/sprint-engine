@@ -86,7 +86,7 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
         throw new StoreError('too_large', 'The board’s index is full. Archive tasks in Done to make room.')
       }
       if (result.code === 'value_too_large' && key === ARCHIVE_KEY) {
-        throw new StoreError('too_large', 'The list of archived tasks is full, so no more tasks can be archived.')
+        throw new StoreError('too_large', 'The list of archived tasks is full. Delete archived tasks for good to make room.')
       }
       if (result.code === 'value_too_large') {
         throw new StoreError('too_large', `The record ${key} is too large to save. Shorten its body or start a new task.`)

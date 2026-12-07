@@ -44,6 +44,8 @@ export type SprintMethods = {
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
   'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
+  /** Deletes an archived task for good. Only the owner's surfaces call methods. */
+  'task.delete': Op<{ id: string }, { id: string }>
   'task.note': Op<{ id: string; text: string }, Task>
   'task.link': Op<{ id: string; kind: string; url: string; title?: string }, Task>
   'task.send-back': Op<{ id: string; note: string }, { task: Task; delivered: boolean; reason?: string }>
@@ -193,6 +195,12 @@ export function createMethods(deps: MethodDeps) {
       if (archived === undefined) throw new read.InputError('"archived" is required.')
       return { id: id(input), archived }
     }, (root, params) => engine.archive(root, params.id, params.archived, { kind: 'owner' })),
+
+    'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+      const deleted = await engine.deleteArchived(root, params.id)
+      changed(root)
+      return deleted
+    }),
 
     'task.note': method<SprintMethods['task.note']>('operate', ['id', 'text'], (input) => ({
       id: id(input),

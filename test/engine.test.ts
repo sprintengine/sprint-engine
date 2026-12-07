@@ -359,6 +359,16 @@ test('archived rows are kept out of the main index key', async () => {
   assert.equal((fake.services.storage.peek('index', ROOT) as { rows: unknown[] }).rows.length, 2)
 })
 
+test('a full archive says that deleting archived tasks makes room', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const { flaky, state } = flakyStorage(getModuleStorage(fake.host))
+  const engine = createEngine({ storage: flaky, now: () => 1_000_000 })
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  state.failing = 'archived'
+  state.code = 'value_too_large'
+  await assert.rejects(engine.archive(ROOT, 't1', true, { kind: 'owner' }), /Delete archived tasks for good to make room\./)
+})
+
 test('a full index is said as such', async () => {
   const fake = createFakeMainHost({ manifest })
   const { flaky, state } = flakyStorage(getModuleStorage(fake.host))

@@ -89,6 +89,19 @@ test('a start time can be set and cleared without a CLI, and makes no scheduled 
   assert.equal(!bad.ok && bad.code, 'invalid_params')
 })
 
+test('the owner can delete an archived task for good, and only an archived one', async () => {
+  const { fake, engine } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  await fake.methods.operate('task.add', { ...ws, title: 'B' })
+  const live = await fake.methods.operate('task.delete', { ...ws, id: 't1' })
+  assert.equal(!live.ok && live.code, 'not_allowed')
+  await fake.methods.operate('task.archive', { ...ws, id: 't1', archived: true })
+  assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't1' })).ok)
+  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
+  assert.equal((fake.services.storage.peek('archived', ROOT) as { rows: unknown[] }).rows.length, 0)
+  assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t2'])
+})
+
 test('turning pick-up on starts the tasks already in Ready', async () => {
   const { fake, settled, chats } = await setup()
   await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
