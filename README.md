@@ -117,12 +117,42 @@ lifted, it starts by itself, still within the number of agents at once.
 
 You can also set a task to start when the limit resets, even when the limit
 is not reached yet, to spend what is left of the current window on other
-work. This choice is offered only for the CLIs whose limits BuildDog reports;
-today those are Claude Code and Codex.
+work. Such a task waits for the soonest reset among the windows of the whole
+plan, which is the session window as a rule. This choice is offered only for
+the CLIs whose limits BuildDog reports. Today those are Claude Code and Codex
+on a subscription, once BuildDog has heard from them; a CLI on an API key has
+no limits that BuildDog can see.
 
-A chat that meets its limit while it is working is resumed by BuildDog itself
-after the reset. The board only marks its task as waiting, with the reset
-time when it is known.
+The board reads the limits from BuildDog's usage limits service. When the
+worker starts, it starts no chat until BuildDog has answered its first
+reading, so a task on a CLI that is at its limit never starts in that
+moment.
+
+## When a limit stops one of the board's chats
+
+A chat that meets its limit while it is working stops its turn. Its task
+stays In progress and is marked as waiting, with the reset time when it is
+known. BuildDog can resume such a chat by itself, but only when you turn
+that on, so the board resumes its own chats. Once the limit for the chat's
+CLI and model has reset, two minutes after the reset as for a waiting start,
+the board sends the chat one short message to carry on with its task, and
+the task's log says so. It does this at most once for each time a limit
+stops the chat, and it remembers the stop when BuildDog is closed through
+the reset.
+
+The board leaves the chat alone in these cases:
+
+- BuildDog has a resume scheduled for it, because you turned that on or
+  pressed Resume at reset in the chat.
+- The chat works again by itself, or you wrote to it before the reset.
+- The chat was stopped while BuildDog was open. The task's log says that it
+  was not resumed and why.
+- Its task left In progress, for instance to In review or the archive.
+
+When a later window still holds the chat back, such as a weekly limit behind
+the session one, the board waits for that window's reset. The board can send
+messages only to chats that it started, so a task that one of your own chats
+holds is never resumed by the board.
 
 The board checks for start times and resets when BuildDog starts and every
 minute after that, so a time or a reset that passed while BuildDog was closed
@@ -142,13 +172,31 @@ that no chat holds goes back to Ready.
 
 ## Done on merge
 
-When an agent links a pull request, the board asks BuildDog to watch it. When
-BuildDog says it merged, every task that links it moves to Done, and the log
-says so. When BuildDog starts, the board watches the pull request of every
-task that is not Done again, and asks where each one stands, so a pull request
-that merged while BuildDog was closed is caught up then. A merge moves a task
-only once. If you move a task out of Done after its pull request merged, the
+The board asks BuildDog to watch the pull requests of every task that is
+neither Done nor archived. When BuildDog says that one merged, every task
+that links it moves to Done, and the log says so. A merge moves a task only
+once. If you move a task out of Done after its pull request merged, the
 board leaves it where you put it.
+
+BuildDog reads pull requests on GitHub with your own `gh`, on its own
+schedule, so the board never asks GitHub anything itself. A watch first
+answers with where the pull request stands, so when BuildDog starts and the
+board watches again, a pull request that merged while BuildDog was closed
+moves its task then. A pull request on another forge is never watched, and
+its task moves only when you move it.
+
+BuildDog lets one extension watch at most 50 pull requests at once, and pays
+for each first read out of 30 reads of GitHub every ten minutes. The board
+keeps within that:
+
+- It watches each pull request once, however many tasks link it.
+- It lets go of a pull request when its task is done, archived or deleted,
+  and as soon as the pull request merges or closes, because BuildDog stops
+  reading it then.
+- With more than 50 to watch, it watches those of the tasks in progress
+  first, then In review, Ready and Triage.
+- When BuildDog refuses a watch, the task stays where it is, and the board
+  asks again at its next check, a minute later.
 
 ## Where the board is kept
 
@@ -210,10 +258,15 @@ worker needs no more than the chats it started.
 | `tools:contribute` | To give agents the seven `sprint_*` tools. |
 | `storage:own` | To keep each project's board in the extension's own storage. |
 | `workspace:read` | To find the project of the workspace a call comes from, and a workspace to start chats in. |
-| `conversation:own` | To start chats for Ready tasks, send them your notes, and see whether they are still working. |
+| `conversation:own` | To start chats for Ready tasks, send them your notes, see whether they are still working, and tell them to carry on after a plan limit resets. |
+| `pull-requests:read` | To have BuildDog watch the pull requests that tasks link, so that a task moves to Done when its pull request merges. |
+| `limits:read` | To read your plans' limits, so that the board starts no chat on a CLI and model at its limit, can start a task when a limit resets, and can see that a limit stopped one of its chats. |
 
 It asks for nothing else. It never reads your own chats, and it never runs
-agents with looser permissions than you chose.
+agents with looser permissions than you chose. Without `pull-requests:read`,
+no task moves to Done by itself. Without `limits:read`, nothing waits for a
+plan limit, and a start at the limit's reset is refused with a sentence that
+says why.
 
 ## For a surface
 
@@ -253,7 +306,10 @@ moves like the app's own boards in light and dark. Its source is
   each feature with how many of its tasks are done and a bar of done, in
   review, in progress and the rest. Pressing a feature shows only its tasks,
   and a task added while a feature is shown belongs to it. A field under the
-  list adds a feature.
+  list adds a feature. The list draws at most 40 features, in the order they
+  were added, and a sentence under it says how many more there are. The
+  feature that the board shows is always drawn. A feature's name is cut to
+  60 characters on its row.
 - The five lanes each have their stage's glyph, their count, and words that
   say what an empty lane means. A card moves by drag, or by Option and an
   arrow key (Alt off macOS), to any lane, Done included, because the owner
@@ -291,13 +347,6 @@ that it is open in.
 
 ## Waiting on the SDK
 
-- **Pull request merges.** The board talks to a small interface of its own,
-  `PullRequestSource`, in `extension/src/sources.ts`. Until BuildDog's
-  extension SDK has the service, a stand-in reports no merges. The one place
-  to wire the real service is marked in that file.
-- **Plan limits.** The same file has `LimitSource`, with a stand-in that knows
-  no limits, so nothing waits until the real service is wired in the same
-  place.
 - **The task's detail.** It will be drawn with the SDK's drawer, menu,
   dialog, agent and model picker, and time input, beside the board.
 
