@@ -804,6 +804,16 @@ export function createLauncher(deps: LauncherDeps) {
       return { ownChat: true, ...(chat.modelId ? { model: chat.modelId } : {}) }
     },
 
+    /** The name of a chat that the extension started, for the task's detail; none for any other chat. */
+    async chatName(agentId: string): Promise<string | undefined> {
+      if (!chats) return undefined
+      try {
+        return (await chats.list()).find((known) => known.agentId === agentId)?.name || undefined
+      } catch {
+        return undefined
+      }
+    },
+
     /**
      * How many of the board's chats are working now, and the tasks that one
      * of them is working on or starting, for a card's working mark. Only the

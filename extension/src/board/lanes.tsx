@@ -2,6 +2,8 @@
 // arrow key (Alt off macOS); either way the board's onMove hears it once, and
 // the panel applies it to its own state before the worker saves it. The owner
 // may move a task to any lane, Done included. Triage's foot adds a task.
+// Pressing a card opens the task's drawer, and the card stays selected while
+// its drawer is open.
 
 import {
   AgentIcon,
@@ -21,7 +23,8 @@ import {
 
 import type { BoardView } from '../methods'
 import { LANES, type TaskRow } from '../model'
-import { addTask, isAddedHere, isShown, moveCard, selectedTask, selectTask, taskDraft } from './state'
+import { addTask, isAddedHere, isShown, moveCard, taskDraft } from './state'
+import { openTask, openTaskDrawer } from './task-state'
 import { type CardContext, cardsToDraw, cardTitle, type FooterPart, footerOf, hiddenWords, LANE_LOOK, type Lanes, supportingLine } from './view'
 
 function Part({ part }: { part: FooterPart }) {
@@ -51,7 +54,7 @@ function TaskCard({ row, context, selected }: { row: TaskRow; context: CardConte
       id={row.id}
       title={cardTitle(row)}
       {...(line ? { description: line } : {})}
-      {...(saved ? { draggable: true, onPress: () => selectTask(row.id), selected } : {})}
+      {...(saved ? { draggable: true, onPress: () => openTaskDrawer(row.id), selected } : {})}
     >
       {footerOf(row, context).map((part) => (
         <Part key={part.kind} part={part} />
@@ -61,7 +64,7 @@ function TaskCard({ row, context, selected }: { row: TaskRow; context: CardConte
 }
 
 export function TaskBoard({ view, lanes, shown }: { view: BoardView; lanes: Lanes; shown: string | null }) {
-  const selected = read(selectedTask)
+  const selected = read(openTask)
   const context: CardContext = {
     settings: view.settings,
     working: new Set(view.working),

@@ -35,8 +35,6 @@ export const pickUpSaving = atom<boolean | null>(null)
 export const pickUpRefusal = atom<string | null>(null)
 /** The feature that the board shows, or null for every feature. Keyed, so a development reload keeps it. */
 export const featureFilter = atom<string | null>('board.feature', null)
-/** The card that was pressed last. The task's detail will open for it. */
-export const selectedTask = atom<string | null>('board.selected', null)
 export const taskDraft = atom('board.taskDraft', '')
 /** The adds that this panel made since it opened: their tokens, and the ids that the worker gave their tasks. */
 export const addedHere = atom<{ tokens: string[]; ids: string[] }>({ tokens: [], ids: [] })
@@ -65,9 +63,9 @@ export function shownFeature(): string | null {
 export const isShown = (row: TaskRow, feature: string | null): boolean => feature === null || row.featureId === feature
 
 /** The worker's methods that read; the rest operate. */
-const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>(['board.get', 'task.get', 'feature.list', 'settings.get'])
+const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>(['board.get', 'task.get', 'task.detail', 'feature.list', 'settings.get'])
 
-async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
+export async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
   if (!workspaceId) return { ok: false, code: 'invalid', message: 'Open this panel in a project to see its board.' }
   const ask = READS.has(method) ? worker.read : worker.operate
   try {
@@ -79,8 +77,8 @@ async function call<M extends keyof SprintMethods>(method: M, params: Params<M>)
 }
 
 /** Says a refusal in a toast, which is where BuildDog puts what went wrong with an action. */
-function report(message: string): void {
-  host.call('toast', { tone: 'error', message }).catch(() => set(loadError, message))
+export function report(message: string, tone: 'error' | 'warn' | 'neutral' = 'error'): void {
+  host.call('toast', { tone, message }).catch(() => set(loadError, message))
 }
 
 // --- Reading the board -------------------------------------------------------
@@ -108,11 +106,16 @@ export async function refresh(): Promise<void> {
   update(pendingAdds, (list) => unseen(list).filter((add) => !addIsIn(answer.result, add)))
 }
 
-/** The worker's push: the board changed. A push for another project's board is not for this panel. */
-export function heard(payload: unknown): void {
+/** Whether a push of the worker's is for this panel's board: a push for another project's board is not. */
+export function isMine(payload: unknown): boolean {
   const board = (payload as { board?: unknown } | undefined)?.board
   const mine = read(snapshot)?.board
-  if (mine === undefined || board === undefined || board === mine) void refresh()
+  return mine === undefined || board === undefined || board === mine
+}
+
+/** The worker's push: the board changed. */
+export function heard(payload: unknown): void {
+  if (isMine(payload)) void refresh()
 }
 
 // --- Moving a card -----------------------------------------------------------
@@ -227,10 +230,6 @@ export async function setPickUp(on: boolean): Promise<void> {
   else set(pickUpRefusal, answer.message)
   set(pickUpSaving, null)
   void refresh()
-}
-
-export function selectTask(id: string): void {
-  set(selectedTask, id)
 }
 
 export function showFeature(id: string | null): void {

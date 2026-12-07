@@ -20,16 +20,17 @@ export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
 // --- How many cards a lane draws ---------------------------------------------
 //
 // BuildDog refuses a render of more than 5,000 nodes or 512 KiB, and then
-// keeps the panel's last good render without a word. A card with all of its
-// marks, a long title and a long note costs about ten nodes and 700 bytes, so
-// the board draws at most a few hundred cards: the newest ones in Done, and
-// the first ones in every other lane, with the lane's real count and a
+// keeps the panel's last good render without a word. The board and the task's
+// drawer are one render. A card with all of its marks, a long title and a long
+// note costs about ten nodes and 1 KiB, and the largest drawer about 110 KiB,
+// so the board draws at most a few hundred cards: the newest ones in Done,
+// and the first ones in every other lane, with the lane's real count and a
 // sentence in its foot for the rest.
 
 /** The cards that Done draws: the tasks that entered it last. */
-export const DONE_SHOWN = 50
+export const DONE_SHOWN = 40
 /** The cards that every other lane draws, in the owner's order. */
-export const LANE_SHOWN = 100
+export const LANE_SHOWN = 80
 
 /**
  * What a lane draws of its tasks, and how many it leaves out. A lane that is

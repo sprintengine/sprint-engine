@@ -3,24 +3,26 @@
 // the worker pushes `board.changed`; between the two it draws the person's
 // moves and adds from its own state (see board/state.ts).
 //
-// The layout is a row: the features, the board, and room beside the board for
-// the task's detail. Pressing a card selects it and keeps its id in
-// `selectedTask`; the detail will be drawn in that room for the selected
-// task, once the catalogue has the drawer, menu, dialog, agent picker and
-// time input that it needs.
+// The layout is a row: the features, then the board. Pressing a card opens
+// the task's drawer over them (see board/drawer.tsx).
 
 import { Box, Callout, EmptyState, type PanelContext, Spinner, Stack, Text, read, worker } from '@builddog/extension-sdk/components'
 
+import { TaskDrawer } from './board/drawer'
 import { FeatureList } from './board/features'
 import { BoardHeader } from './board/header'
 import { TaskBoard } from './board/lanes'
 import { heard, lanes, loadError, openIn, refresh, shownFeature, snapshot, workspace } from './board/state'
+import { heardDetail, readDetail } from './board/task-state'
 import { LANES } from './model'
 
 export function setup(ctx: PanelContext) {
   openIn(ctx.panel.workspaceId ?? null)
   ctx.subscriptions.push(worker.on('board.changed', heard))
+  ctx.subscriptions.push(worker.on('board.changed', heardDetail))
   void refresh()
+  // A development reload keeps the drawer open, so its task is read again.
+  void readDetail()
 }
 
 export default function SprintBoard() {
@@ -51,6 +53,7 @@ export default function SprintBoard() {
           <TaskBoard view={view} lanes={drawn} shown={shown} />
         </Box>
       </Box>
+      <TaskDrawer view={view} />
     </Stack>
   )
 }

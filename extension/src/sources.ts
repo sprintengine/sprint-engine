@@ -30,6 +30,8 @@ export type PullRequestSource = {
   onMerged(listener: (merged: MergedPullRequest) => void): () => void
   /** A task linked this pull request anew: one that closed is asked about again at the next call to `hold`. */
   relinked(url: string): void
+  /** Whether BuildDog last said that this pull request closed without a merge, for the task's detail. */
+  closed(url: string): boolean
   /** Lets go of every watch, when the worker stops. */
   close(): void
 }
@@ -67,7 +69,7 @@ export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known
 
 /** A pull request source that never reports a merge, for a BuildDog without the service. */
 export function silentPullRequests(): PullRequestSource {
-  return { hold: () => {}, onMerged: () => () => {}, relinked: () => {}, close: () => {} }
+  return { hold: () => {}, onMerged: () => () => {}, relinked: () => {}, closed: () => false, close: () => {} }
 }
 
 /** A limit source that knows no limits, for a BuildDog without the service. */
@@ -227,6 +229,9 @@ export function pullRequestsFrom(
     },
     relinked(url) {
       closed.delete(url)
+    },
+    closed(url) {
+      return closed.has(url)
     },
     close() {
       for (const url of [...held.keys()]) release(url)

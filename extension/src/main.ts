@@ -74,7 +74,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   )
 
   studio.registerMethods(
-    createMethods({ engine, boards, launcher: board, limits: sources.limits, now, emit: (topic, payload) => studio.emit(topic, payload) }),
+    createMethods({ engine, boards, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, emit: (topic, payload) => studio.emit(topic, payload) }),
   )
 
   // Everything below is the worker's own background work: the queue, the

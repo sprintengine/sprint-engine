@@ -13,8 +13,20 @@ import type { Boards } from './boards'
 import type { Engine, FeatureView } from './engine'
 import { OpError } from './errors'
 import { boardKey, type Launcher, RESET_MARGIN_MS } from './launcher'
-import { type BoardSettings, type Feature, LANE_TITLES, LANES, type Lane, LIMITS, MAX_AGENTS_LIMIT, type StartRule, type Task, type TaskRow } from './model'
-import type { LimitSource } from './sources'
+import {
+  type BoardSettings,
+  type Feature,
+  LANE_TITLES,
+  LANES,
+  type Lane,
+  LIMITS,
+  MAX_AGENTS_LIMIT,
+  normaliseUrl,
+  type StartRule,
+  type Task,
+  type TaskRow,
+} from './model'
+import type { LimitSource, PullRequestSource } from './sources'
 import { StoreError } from './store'
 import * as read from './validate'
 
@@ -34,6 +46,19 @@ export type BoardView = {
   limitClis: string[]
 }
 
+/**
+ * One task as the board's drawer shows it: the task in full, as `task.get`
+ * answers it, with what only the worker knows about it. The board's rows stay
+ * as small as they are, so the drawer reads its task when it opens.
+ */
+export type TaskDetail = {
+  task: Task
+  /** The task's pull requests that BuildDog last said were closed without a merge, as the task spells them. */
+  closed: string[]
+  /** The name of the chat that holds the task, when the board started that chat. */
+  chatName?: string
+}
+
 export type StartInput = { kind: 'at'; at: number } | { kind: 'reset' } | null
 
 type Ws = { workspaceId: string }
@@ -44,6 +69,7 @@ type Rd<P, R> = { access: 'read'; params: Ws & P; result: R; errors: string }
 export type SprintMethods = {
   'board.get': Rd<{ includeArchived?: boolean }, BoardView>
   'task.get': Rd<{ id: string }, Task>
+  'task.detail': Rd<{ id: string }, TaskDetail>
   /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
   'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
   'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
@@ -68,6 +94,7 @@ export type MethodDeps = {
   boards: Boards
   launcher: Launcher
   limits: LimitSource
+  pullRequests: PullRequestSource
   now: () => number
   emit: MainHost['emit']
 }
@@ -149,6 +176,15 @@ export function createMethods(deps: MethodDeps) {
     'task.get': method<SprintMethods['task.get']>('read', ['id'], (input) => ({ id: id(input) }), (root, params) =>
       engine.get(root, params.id),
     ),
+
+    'task.detail': method<SprintMethods['task.detail']>('read', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+      const task = await engine.get(root, params.id)
+      const closed = task.links
+        .filter((link) => link.kind === 'pull_request' && !task.merged?.includes(normaliseUrl(link.url)) && deps.pullRequests.closed(normaliseUrl(link.url)))
+        .map((link) => link.url)
+      const chatName = task.holder?.ownChat ? await launcher.chatName(task.holder.agentId) : undefined
+      return { task, closed, ...(chatName ? { chatName } : {}) }
+    }),
 
     'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model', 'token'], (input) => {
       const result: Omit<SprintMethods['task.add']['params'], 'workspaceId'> = {
