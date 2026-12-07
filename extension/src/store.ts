@@ -52,6 +52,12 @@ export type BoardStore = {
   deleteTask(id: string): Promise<void>
   /** The highest number of any feature key in storage; 0 for none. */
   highestFeature(): Promise<number>
+  /**
+   * Compares the index with the task and feature keys in storage, and makes
+   * it match: a row for every record, and no row without one. Changes `index`
+   * in place, and answers whether it changed.
+   */
+  reconcile(index: BoardIndex): Promise<boolean>
   /** Writes the task, then its row in `index`, which it changes in place. */
   saveTask(index: BoardIndex, task: Task): Promise<void>
   readFeature(id: string): Promise<Feature | null>
@@ -162,6 +168,35 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
       if (ids.length === 0) return []
       const values = await getMany(ids.map(taskKey))
       return ids.map((id) => values[taskKey(id)] as Task | undefined).filter((task): task is Task => task !== undefined)
+    },
+    async reconcile(index) {
+      const taskKeys = new Set(await listKeys('task.'))
+      const featureKeys = new Set(await listKeys('feature.'))
+      const rows = index.rows.filter((row) => taskKeys.has(taskKey(row.id)))
+      const features = index.features.filter((feature) => featureKeys.has(featureKey(feature.id)))
+      let changed = rows.length !== index.rows.length || features.length !== index.features.length
+      index.rows = rows
+      index.features = features
+      const knownTasks = new Set(rows.map((row) => taskKey(row.id)))
+      const knownFeatures = new Set(features.map((feature) => featureKey(feature.id)))
+      const missing = [...[...taskKeys].filter((key) => !knownTasks.has(key)), ...[...featureKeys].filter((key) => !knownFeatures.has(key))]
+      if (missing.length === 0) return changed
+      const values = await getMany(missing)
+      for (const key of missing) {
+        if (key.startsWith('task.')) {
+          const task = values[key] as Task | undefined
+          if (!task) continue
+          index.rows.push(rowOf(task))
+          index.nextTask = Math.max(index.nextTask, Number(task.id.slice(1)) + 1)
+        } else {
+          const feature = values[key] as Feature | undefined
+          if (!feature) continue
+          index.features.push({ id: feature.id, name: feature.name, archived: feature.archived })
+          index.nextFeature = Math.max(index.nextFeature, Number(feature.id.slice(1)) + 1)
+        }
+        changed = true
+      }
+      return changed
     },
     highestTask: () => highest('task.'),
     highestFeature: () => highest('feature.'),

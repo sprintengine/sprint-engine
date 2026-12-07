@@ -149,12 +149,33 @@ export function createEngine(deps: EngineDeps) {
     if (commits.length > 0) deps.committed?.(commits)
   }
 
+  // The first time a worker run reaches a board, it compares the index with
+  // the records in storage, under the lock, and repairs what differs. A task
+  // whose index write was lost then shows in every list again, not only when
+  // someone asks for it by id.
+  const checked = new Map<string, Promise<void>>()
+  const board = async (root: string): Promise<BoardStore> => {
+    let ready = checked.get(root)
+    if (!ready) {
+      ready = lock(root, async () => {
+        const store = storeFor(root)
+        const index = await store.readIndex()
+        if (await store.reconcile(index)) await store.writeIndex(index)
+      })
+      checked.set(root, ready)
+      ready.catch(() => checked.delete(root))
+    }
+    await ready
+    return storeFor(root)
+  }
+
   /** Runs `work` under the board's lock, then reports what it changed. */
   const change = async <T>(
     root: string,
     work: (store: BoardStore, index: BoardIndex, commits: Commit[]) => Promise<T>,
   ): Promise<T> => {
     const commits: Commit[] = []
+    await board(root)
     try {
       return await lock(root, async () => {
         const store = storeFor(root)
@@ -332,6 +353,7 @@ export function createEngine(deps: EngineDeps) {
 
     /** Remembers a workspace of the project to start the board's chats from. */
     async rememberHome(root: string, workspaceId: string, prefer: boolean): Promise<void> {
+      await board(root)
       await lock(root, async () => {
         const store = storeFor(root)
         const index = await store.readIndex()
@@ -343,11 +365,11 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async readIndex(root: string): Promise<BoardIndex> {
-      return storeFor(root).readIndex()
+      return (await board(root)).readIndex()
     },
 
     async list(root: string, filter: ListFilter = {}): Promise<TaskRow[]> {
-      const index = await storeFor(root).readIndex()
+      const index = await (await board(root)).readIndex()
       const text = filter.text?.trim().toLowerCase()
       return index.rows
         .filter((row) => filter.includeArchived || !row.archived)
@@ -358,7 +380,7 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async get(root: string, id: string): Promise<Task> {
-      const store = storeFor(root)
+      const store = await board(root)
       const [index, task] = await Promise.all([store.readIndex(), store.readTask(id)])
       if (task && rowMatches(index, task)) return task
       // Something is out of step: read it again under the lock, which repairs the row.
@@ -736,7 +758,7 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async features(root: string): Promise<FeatureView[]> {
-      const store = storeFor(root)
+      const store = await board(root)
       const [index, features] = await Promise.all([store.readIndex(), store.readFeatures()])
       return features
         .map((feature) => {

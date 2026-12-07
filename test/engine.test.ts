@@ -408,3 +408,24 @@ test('adding a feature always makes a new one, even with a name that looks like 
   assert.equal(second.name, first.id)
   assert.equal(second.body, 'A feature named like an id.')
 })
+
+test('the first read of a board in a run lists a task whose row was lost, and drops a row whose task is gone', async () => {
+  const fake = createFakeMainHost({ manifest })
+  const storage = getModuleStorage(fake.host)
+  const before = createEngine({ storage, now: () => 1_000_000 })
+  await before.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  await before.add(ROOT, { title: 'B' }, { kind: 'owner' })
+  await before.addFeature(ROOT, 'Search', '')
+  const index = fake.services.storage.peek('index', ROOT) as { rows: unknown[]; features: unknown[] }
+  // The worker stopped after writing t3 and before writing the index, and t2's record was lost.
+  fake.services.storage.seed('task.t3', { ...(fake.services.storage.peek('task.t1', ROOT) as object), id: 't3', title: 'Orphan' }, ROOT)
+  fake.services.storage.seed('feature.f2', { id: 'f2', name: 'Orphan feature', body: '', archived: false, createdAt: 5_000_000, updatedAt: 5_000_000 }, ROOT)
+  await storage.delete({ key: 'task.t2', workspaceRoot: ROOT })
+  fake.services.storage.seed('index', index, ROOT)
+
+  const next = createEngine({ storage, now: () => 2_000_000 })
+  assert.deepEqual((await next.list(ROOT)).map((row) => row.title), ['A', 'Orphan'])
+  assert.deepEqual((await next.features(ROOT)).map((feature) => feature.name), ['Search', 'Orphan feature'])
+  const stored = fake.services.storage.peek('index', ROOT) as { rows: Array<{ id: string }> }
+  assert.deepEqual(stored.rows.map((row) => row.id).sort(), ['t1', 't3'])
+})

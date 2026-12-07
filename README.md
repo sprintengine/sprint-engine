@@ -161,7 +161,10 @@ the board says so, and archiving tasks in Done makes room.
 A change writes the task first and the index second. If the second write
 fails, or the worker stops between the two, the task's own record wins: the
 next read of that task repairs its row, and a new task never takes the id of
-one that the index lost.
+one that the index lost. The first time the worker reaches a board after it
+starts, it also compares the index with the stored tasks and features. It adds
+a row for each record that the index lacks, and drops each row whose record is
+gone.
 
 ## How a take stays atomic
 
