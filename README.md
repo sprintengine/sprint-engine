@@ -220,9 +220,11 @@ agents with looser permissions than you chose.
 The board is drawn by a surface that calls the worker's methods. Each method
 takes the `workspaceId` the surface is open in:
 
-- `board.get` (read) answers the lanes with their tasks, the features with
-  their counts per lane, the settings, how many chats are working, and which
-  CLIs may wait for a limit to reset.
+- `board.get` (read) answers the project's name, the lanes with their tasks,
+  the features with their counts per lane, the settings, how many chats are
+  working and on which tasks, and which CLIs may wait for a limit to reset.
+  Each task's row carries what a card shows: its latest written note, whether
+  it links a mock-up, and when it entered its lane.
 - `task.get` (read), `task.add`, `task.edit`, `task.move` (with a lane and a
   place in it), `task.archive`, `task.delete` (an archived task, for good),
   `task.note`, `task.link`, `task.send-back`,

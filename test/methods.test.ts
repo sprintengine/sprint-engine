@@ -174,3 +174,43 @@ test('the plain panel reads the board through the worker', async () => {
   assert.deepEqual(frame.undeclared, [])
   assert.equal(asideOf({ id: 't1', title: 'A', lane: 'in_review', order: 1, archived: false, pullRequests: [], updatedAt: 0, review: 'Which?', holder: { workspaceId: 'w', agentId: 'a', cliId: 'codex', ownChat: true } }), 'codex · Which?')
 })
+
+test('a row carries what a card shows: the latest written note, a mock-up and when it entered its lane', async () => {
+  const { fake, advance, now } = await setup()
+  await fake.methods.operate('task.add', { ...ws, title: 'A' })
+  const added = now()
+  advance(60_000)
+  await fake.methods.operate('task.note', { ...ws, id: 't1', text: 'First   thought.\nSecond line.' })
+  // A line that the board records about a change is not a note.
+  await fake.methods.operate('task.edit', { ...ws, id: 't1', title: 'A, renamed' })
+  await fake.methods.operate('task.link', { ...ws, id: 't1', kind: 'mockup', url: 'https://example.com/mock' })
+  let row = ((await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }).result.lanes[0]?.tasks[0]
+  assert.equal(row?.note, 'First thought. Second line.')
+  assert.equal(row?.mockup, true)
+  assert.equal(row?.laneSince, added)
+
+  advance(60_000)
+  await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'ready' })
+  await fake.methods.operate('task.note', { ...ws, id: 't1', text: 'x'.repeat(400) })
+  row = ((await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }).result.lanes[1]?.tasks[0]
+  assert.equal(row?.laneSince, now())
+  assert.equal(row?.note?.length, 160)
+  assert.ok(row?.note?.endsWith('…'))
+})
+
+test('the board names its project and the tasks that one of its chats is working on', async () => {
+  const { fake, engine, owner, settled, chats } = await setup()
+  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
+  await engine.add(ROOT, { title: 'B' }, owner)
+  await settled()
+  const read = async () => ((await fake.methods.read('board.get', ws)) as { ok: true; result: BoardView }).result
+  let view = await read()
+  assert.equal(view.project, 'app')
+  assert.deepEqual(view.working, ['t1'])
+  const chat = chats()[0]
+  assert.ok(chat)
+  fake.services.conversations.setStatus({ workspaceId: chat.summary.workspaceId, agentId: chat.summary.agentId }, 'ready')
+  view = await read()
+  assert.deepEqual(view.working, [])
+})

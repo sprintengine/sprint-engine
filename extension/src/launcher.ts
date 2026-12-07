@@ -491,6 +491,23 @@ export function createLauncher(deps: LauncherDeps) {
     },
 
     /**
+     * How many of the board's chats are working now, and the tasks that one
+     * of them is working on or starting, for a card's working mark. Only the
+     * chats that the extension started can be seen, so a task that one of the
+     * owner's own chats holds is never listed.
+     */
+    async activity(root: string): Promise<{ running: number; working: string[] }> {
+      const [index, status] = await Promise.all([engine.readIndex(root), statuses()])
+      const working = index.rows
+        .filter((row) =>
+          !row.archived &&
+          ((row.holder?.ownChat && WORKING.has(status.get(row.holder.agentId) ?? 'absent')) || (row.lane === 'ready' && launchIsActive(row))),
+        )
+        .map((row) => row.id)
+      return { running: await countRunning(index, status), working }
+    },
+
+    /**
      * Sends a task back from review with the owner's note, and sends the note
      * to the chat that holds it when the extension started that chat. A chat
      * the extension did not start cannot be sent messages: the note stays in

@@ -34,6 +34,12 @@ export type Note = {
   at: number
   who: Who
   text: string
+  /**
+   * True for a note that someone wrote (sprint_note, the owner's note, or a
+   * send-back), rather than a line that the board recorded about a change.
+   * A card shows the latest written note.
+   */
+  written?: true
 }
 
 /** A chat, as BuildDog names it. */
@@ -110,6 +116,8 @@ export type Task = {
   archived: boolean
   createdAt: number
   updatedAt: number
+  /** When the task entered the lane it is in. Tasks saved before this field have none. */
+  laneSince?: number
 }
 
 export type Feature = {
@@ -138,6 +146,11 @@ export type TaskRow = {
   launch?: Launch
   stopping?: ChatRef[]
   pullRequests: string[]
+  /** The latest written note, on one line and cut to `LIMITS.rowNote` characters. */
+  note?: string
+  /** True when the task links a mock-up. */
+  mockup?: true
+  laneSince?: number
   updatedAt: number
 }
 
@@ -179,6 +192,8 @@ export const LIMITS = {
   pullRequestUrl: 300,
   /** The most recent notes a task keeps; older ones are dropped and counted. */
   notes: 200,
+  /** The characters of the latest note that the index keeps for a card. */
+  rowNote: 160,
   /** The bytes of JSON a task may take, under BuildDog's cap of 1 MB for one value. */
   taskBytes: 900_000,
 } as const
@@ -235,7 +250,17 @@ export function rowOf(task: Task): TaskRow {
   if (task.limitWait) row.limitWait = task.limitWait
   if (task.launch) row.launch = task.launch
   if (task.stopping?.length) row.stopping = task.stopping
+  const latest = task.log.findLast((entry) => entry.written)
+  if (latest) row.note = oneLine(latest.text, LIMITS.rowNote)
+  if (task.links.some((link) => link.kind === 'mockup')) row.mockup = true
+  if (task.laneSince !== undefined) row.laneSince = task.laneSince
   return row
+}
+
+/** Text on one line, cut to `max` characters with an ellipsis when it is longer. */
+export function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`
 }
 
 /** A pull request's address in one spelling, so a merge finds the task that linked it. */

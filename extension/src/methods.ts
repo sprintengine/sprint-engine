@@ -21,11 +21,15 @@ import * as read from './validate'
 export type BoardView = {
   /** A short name for the board; `board.changed` events carry the same one. */
   board: string
+  /** The name of the project's folder, which the board belongs to. */
+  project: string
   lanes: Array<{ lane: Lane; title: string; tasks: TaskRow[] }>
   features: FeatureView[]
   settings: BoardSettings
   /** How many of the board's chats are working now. */
   running: number
+  /** The tasks that one of the board's chats is working on or starting now. */
+  working: string[]
   /** The CLIs whose plan limit the app reports, which may wait for a limit to reset. */
   limitClis: string[]
 }
@@ -123,18 +127,20 @@ export function createMethods(deps: MethodDeps) {
       const includeArchived = read.bool(input, 'includeArchived')
       return includeArchived === undefined ? {} : { includeArchived }
     }, async (root, params) => {
-      const [rows, features, settings, running] = await Promise.all([
+      const [rows, features, settings, activity] = await Promise.all([
         engine.list(root, { includeArchived: params.includeArchived ?? false }),
         engine.features(root),
         engine.settings(root),
-        launcher.running(root),
+        launcher.activity(root),
       ])
       return {
         board: boardKey(root),
+        project: root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || root,
         lanes: LANES.map((lane) => ({ lane, title: LANE_TITLES[lane], tasks: rows.filter((row) => row.lane === lane) })),
         features,
         settings,
-        running,
+        running: activity.running,
+        working: activity.working,
         limitClis: deps.limits.supported(),
       }
     }),

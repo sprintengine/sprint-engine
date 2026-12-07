@@ -244,8 +244,8 @@ export function createEngine(deps: EngineDeps) {
     commits.push({ root: store.root, before, after })
   }
 
-  const note = (task: Task, who: Who, text: string): void => {
-    task.log.push({ at: deps.now(), who, text })
+  const note = (task: Task, who: Who, text: string, written = false): void => {
+    task.log.push({ at: deps.now(), who, text, ...(written ? { written: true as const } : {}) })
   }
 
   const lastOrder = (index: BoardIndex, lane: Lane, except?: string): number => {
@@ -332,6 +332,7 @@ export function createEngine(deps: EngineDeps) {
   const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
     const from = task.lane
     leaveLane(task, lane)
+    if (from !== lane) task.laneSince = deps.now()
     task.lane = lane
     if (at === undefined) {
       task.order = from === lane ? task.order : lastOrder(index, lane, task.id)
@@ -429,6 +430,7 @@ export function createEngine(deps: EngineDeps) {
           archived: false,
           createdAt: now,
           updatedAt: now,
+          laneSince: now,
         }
         checkLinks(task.links)
         index.nextTask = number + 1
@@ -628,7 +630,7 @@ export function createEngine(deps: EngineDeps) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
-        note(task, whoOf(actor), text)
+        note(task, whoOf(actor), text, true)
         await save(store, index, commits, before, task)
         return task
       })
@@ -691,7 +693,7 @@ export function createEngine(deps: EngineDeps) {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
-        note(task, { kind: 'owner' }, text)
+        note(task, { kind: 'owner' }, text, true)
         await save(store, index, commits, before, task)
         return task
       })
