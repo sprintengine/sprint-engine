@@ -140,7 +140,7 @@ test('sprint_link attaches a pull request once', async () => {
   assert.match(textOf(await call('sprint_link', { id: 't1', kind: 'pull_request', url })), /moves to Done by itself/)
   await call('sprint_link', { id: 't1', kind: 'pull_request', url: `${url}/files`, title: 'The fix' })
   const got = await call('sprint_get', { id: 't1' })
-  assert.equal((got.structuredContent?.task as { links: unknown[] }).links.length, 1)
+  assert.equal((got.structuredContent?.task as { links: unknown[] } | undefined)?.links.length, 1)
 })
 
 test('sprint_note appends to the log', async () => {
