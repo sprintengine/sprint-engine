@@ -2,11 +2,12 @@
 // stand-in sources the test drives, for the tests of what the board does by
 // itself.
 
-import type { McpConnectionMetadata, McpToolResult } from '@builddog/extension-sdk'
+import { getPullRequestService, type McpConnectionMetadata, type McpToolResult, type ModulePullRequestService } from '@builddog/extension-sdk'
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
 import { createWorker } from '../extension/src/main'
-import { type FakeLimits, type FakePullRequests, fakeLimits, fakePullRequests } from './doubles'
+import { pullRequestsFrom } from '../extension/src/sources'
+import { type FakeLimits, fakeLimits } from './doubles'
 import { manifest } from './manifest'
 
 export const ROOT = '/Users/dev/projects/app'
@@ -18,17 +19,21 @@ type SetupOptions = {
   /** What an earlier run left in storage, for a test of the app opening again. */
   storage?: { global?: Record<string, unknown>; workspaces?: Record<string, Record<string, unknown>> }
   clock?: number
-  pullRequests?: FakePullRequests
   limits?: FakeLimits
+  /** Stands between the worker and the app's pull request service, for a test of its refusals. */
+  pullRequestService?: (service: ModulePullRequestService) => ModulePullRequestService
   capabilities?: readonly string[]
+  /** Permissions that the owner did not grant, which the fake host then refuses. */
+  withhold?: readonly string[]
   /** Runs before the worker starts, as the app would have done before it closed. */
   before?: (fake: ReturnType<typeof createFakeMainHost>) => Promise<void>
 }
 
 export async function setup(options: SetupOptions = {}) {
   let clock = options.clock ?? Date.UTC(2026, 11, 7, 9, 0)
+  const withheld = new Set(options.withhold ?? [])
   const fake = createFakeMainHost({
-    manifest,
+    manifest: { ...manifest, permissions: (manifest.permissions ?? []).filter((permission) => !withheld.has(permission)) },
     workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }],
     now: () => clock,
     ...(options.storage ? { storage: options.storage } : {}),
@@ -37,12 +42,15 @@ export async function setup(options: SetupOptions = {}) {
   // A chat in a worktree needs a git repository.
   fake.services.workspaces.setGitInfo('ws-app', { branch: 'main', remotes: [] })
   await options.before?.(fake)
-  const pullRequests = options.pullRequests ?? fakePullRequests()
   const limits = options.limits ?? fakeLimits(options.limitClis)
+  const logs: string[] = []
+  const wrap = options.pullRequestService
   const worker = createWorker(fake.host, {
     now: () => clock,
     ticking: false,
-    sources: { pullRequests, limits },
+    // Without a wrapper, the worker reaches the fake host's pull request
+    // service itself, as it reaches BuildDog's.
+    sources: { limits, ...(wrap ? { pullRequests: pullRequestsFrom(wrap(getPullRequestService(fake.host)), (message) => logs.push(message)) } : {}) },
     // The fake puts a chat's worktree at `<project>-worktrees/<name>`.
     projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),
   })
@@ -57,8 +65,14 @@ export async function setup(options: SetupOptions = {}) {
     engine: worker.engine,
     owner: { kind: 'owner' } as const,
     settled: () => worker.launcher.settled(),
-    pullRequests,
+    pullRequests: {
+      /** Merges a pull request, as BuildDog's next read of it finds it. */
+      merge: (url: string) => fake.services.pullRequests.set({ url, state: 'merged' }),
+      /** The pull requests that the worker holds on BuildDog's watch now. */
+      watched: () => fake.services.pullRequests.watched(),
+    },
     limits,
+    logs,
     advance: (ms: number) => (clock += ms),
     now: () => clock,
     chats: () => fake.services.conversations.all(),

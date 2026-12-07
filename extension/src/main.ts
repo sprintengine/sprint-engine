@@ -22,7 +22,7 @@ import { createBoards } from './boards'
 import { createEngine } from './engine'
 import { createLauncher, type Launcher } from './launcher'
 import { createMethods } from './methods'
-import { createSources, type LimitSource, type PullRequestSource } from './sources'
+import { createSources, type Sources } from './sources'
 import { createTools } from './tools'
 
 /** How often the worker checks for tasks that may start now: start times and limit resets. */
@@ -30,7 +30,8 @@ export const TICK_MS = 60_000
 
 export type WorkerOptions = {
   now?: () => number
-  sources?: { pullRequests: PullRequestSource; limits: LimitSource }
+  /** Sources to use in place of the app's services, for tests that stand in for one of them. */
+  sources?: Partial<Sources>
   /** False leaves out the regular check, for tests that call `tick` themselves. */
   ticking?: boolean
   /** How a folder is mapped to its project; tests stand in for git worktrees. */
@@ -43,7 +44,8 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   let launcher: Launcher | null = null
   const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
   const boards = createBoards(storage, studio.getService(WorkspaceContextToken), options.projectOf)
-  const sources = options.sources ?? createSources(studio)
+  const log = (message: string): void => console.warn(message)
+  const sources: Sources = { ...createSources(studio, { log }), ...options.sources }
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 
   launcher = createLauncher({
@@ -54,7 +56,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     limits: sources.limits,
     now,
     emit: (topic, payload) => studio.emit(topic, payload),
-    log: (message) => console.warn(message),
+    log,
     supports: (capability) => studio.supports(capability),
   })
   const board = launcher
@@ -86,6 +88,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   }
   studio.onShutdownBegin(() => {
     for (const stop of stops) stop()
+    sources.pullRequests.close()
     board.stop()
   })
 

@@ -1,24 +1,26 @@
-// Two things the app will tell the extension through SDK services that do not
-// exist yet: that a pull request merged, and where the owner's plan limits
-// stand. Each sits behind a small interface of the extension's own, so the
-// board's logic is written and tested now, and the real service is wired in
-// one place (`createSources` below) when the SDK has it.
+// Two things the app tells the extension through its SDK services: that a
+// pull request merged, and where the owner's plan limits stand. Each sits
+// behind a small interface of the extension's own, so the board's logic does
+// not depend on the shape of the services, and an older BuildDog without them
+// gets a stand-in that reports nothing.
 
-import type { MainHost } from '@builddog/extension-sdk'
+import { getPullRequestService, type MainHost, type ModulePullRequest, type ModulePullRequestService } from '@builddog/extension-sdk'
 
-/** A pull request the app saw merge. */
-export type MergedPullRequest = { url: string; mergedAt?: number }
-
-/** Where a pull request stands, as far as the app knows. */
-export type PullRequestState = 'open' | 'merged' | 'closed' | 'unknown'
+/** A pull request the app saw merge, as the board spelled it when it asked to watch it. */
+export type MergedPullRequest = { url: string }
 
 export type PullRequestSource = {
-  /** Asks the app to watch a pull request that a task links, so its merge is reported. */
-  watch(url: string, workspaceId: string | undefined): void
+  /**
+   * Holds the app's watch on these pull requests and lets go of every other
+   * one that it holds. The list is in order of preference: when the app's
+   * limits do not let the board watch them all, the first ones are watched,
+   * and the rest are tried again at the next call. A refusal never throws.
+   */
+  hold(urls: readonly string[]): void
   /** Hears each merge of a watched pull request. Returns the unsubscriber. */
   onMerged(listener: (merged: MergedPullRequest) => void): () => void
-  /** Where a pull request stands now, so that a merge while the app was closed is caught at start. */
-  state(url: string): Promise<PullRequestState>
+  /** Lets go of every watch, when the worker stops. */
+  close(): void
 }
 
 /** Where a plan limit stands for one CLI and model. */
@@ -41,32 +43,141 @@ export type LimitSource = {
 
 export const UNKNOWN_LIMIT: LimitState = { limited: false, resetsAt: null, known: false }
 
-/** A pull request source that never reports a merge: the stand-in until the SDK has the service. */
+/** A pull request source that never reports a merge, for a BuildDog without the service. */
 export function silentPullRequests(): PullRequestSource {
-  return { watch: () => {}, onMerged: () => () => {}, state: async () => 'unknown' }
+  return { hold: () => {}, onMerged: () => () => {}, close: () => {} }
 }
 
-/** A limit source that knows no limits: the stand-in until the SDK has the service. */
+/** A limit source that knows no limits, for a BuildDog without the service. */
 export function unknownLimits(): LimitSource {
   return { current: () => UNKNOWN_LIMIT, supported: () => [], onChange: () => () => {} }
 }
 
 /**
- * The sources the worker uses on this host.
- *
- * WIRING POINT. When the SDK ships its pull request service and its plan
- * limit service, adapt them here, behind `studio.supports(...)` so an older
- * BuildDog keeps working with the stand-ins:
- *
- *   - pull requests: `watch` asks the service to follow the address,
- *     `onMerged` forwards its merge events, and `state` answers where a pull
- *     request stands now;
- *   - limits: `current` answers from the service's latest report for the CLI
- *     and model, `supported` lists the CLIs it reports (Claude Code and Codex
- *     today), and `onChange` forwards its change events.
- *
- * Nothing else in the extension needs to change.
+ * How many different pull requests the app lets one extension watch at once.
+ * The app also counts every watch of the same pull request against 100, so
+ * the board watches each address once, however many tasks link it.
  */
-export function createSources(_studio: MainHost): { pullRequests: PullRequestSource; limits: LimitSource } {
-  return { pullRequests: silentPullRequests(), limits: unknownLimits() }
+export const PULL_REQUEST_WATCHES = 50
+
+const codeOf = (error: unknown): string | undefined => {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : undefined
+}
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/**
+ * A pull request source backed by the app's pull request service.
+ *
+ * The board watches each pull request that a task links while the task is
+ * not Done, and nothing else. A watch's first answer says where the pull
+ * request stands, so a merge while the app was closed is heard at once when
+ * the worker watches again after it starts, and no separate read is needed.
+ * A pull request that merged or closed is let go at once, because the app
+ * stops reading it then, and the board does not watch it again in this run.
+ *
+ * The app refuses a watch past its limits: 50 pull requests at once, and a
+ * first read that would go past the extension's reads of GitHub for the last
+ * ten minutes. A refused watch is not an error. The board stops asking for
+ * this round and asks again at its next check, which comes every minute.
+ */
+export function pullRequestsFrom(service: ModulePullRequestService, log: (message: string) => void, max = PULL_REQUEST_WATCHES): PullRequestSource {
+  // What stops each watch, by the address the board asked for.
+  const held = new Map<string, () => void>()
+  const finished = new Map<string, 'merged' | 'closed'>()
+  // Addresses that the app can never watch: not a pull request's, or not on GitHub.
+  const unwatchable = new Set<string>()
+  const said = new Set<string>()
+  const listeners = new Set<(merged: MergedPullRequest) => void>()
+
+  const sayOnce = (message: string): void => {
+    if (said.has(message)) return
+    said.add(message)
+    log(message)
+  }
+  const tell = (url: string): void => {
+    for (const listener of [...listeners]) listener({ url })
+  }
+  const release = (url: string): void => {
+    const stop = held.get(url)
+    held.delete(url)
+    try {
+      stop?.()
+    } catch (error) {
+      sayOnce(`Sprint Engine could not stop watching a pull request: ${messageOf(error)}`)
+    }
+  }
+  const heard = (url: string, pullRequest: ModulePullRequest): void => {
+    if (!held.has(url) || pullRequest.state === 'open') return
+    finished.set(url, pullRequest.state)
+    release(url)
+    if (pullRequest.state === 'merged') tell(url)
+  }
+  const noop = (): void => {}
+
+  return {
+    hold(urls) {
+      const wanted = [...new Set(urls)]
+      for (const url of wanted) {
+        // A task still waits for this merge, for instance one that linked the
+        // pull request after it merged: say it again.
+        if (finished.get(url) === 'merged') tell(url)
+      }
+      // The first ones that can be watched are the ones to hold. One held
+      // further down gives way, so that a task in progress is watched before
+      // an idea in Triage. The app has read it already, so watching it again
+      // later costs no read of GitHub.
+      const keep = new Set(wanted.filter((url) => !unwatchable.has(url) && !finished.has(url)).slice(0, max))
+      for (const url of [...held.keys()]) if (!keep.has(url)) release(url)
+      for (const url of keep) {
+        if (held.has(url)) continue
+        // Held before the call, so that an answer that comes during the call
+        // finds it; the real stop replaces the placeholder afterwards.
+        held.set(url, noop)
+        let stop: () => void
+        try {
+          stop = service.watch({ url }, (pullRequest) => heard(url, pullRequest))
+        } catch (error) {
+          held.delete(url)
+          const code = codeOf(error)
+          if (code === 'invalid_input' || code === 'not_github') {
+            unwatchable.add(url)
+            sayOnce(`Sprint Engine cannot watch ${url}, so a merge there does not move its task: ${messageOf(error)}`)
+            continue
+          }
+          sayOnce(`Sprint Engine could not watch every pull request yet, and tries again in a minute: ${messageOf(error)}`)
+          break
+        }
+        if (held.get(url) === noop) held.set(url, stop)
+        else stop()
+      }
+    },
+    onMerged(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    close() {
+      for (const url of [...held.keys()]) release(url)
+      listeners.clear()
+    },
+  }
+}
+
+export type Sources = { pullRequests: PullRequestSource; limits: LimitSource }
+
+/**
+ * The sources the worker uses on this host: the app's services where the
+ * host has them, and the stand-ins on an older BuildDog.
+ */
+export function createSources(studio: MainHost, options: { log: (message: string) => void }): Sources {
+  let pullRequests = silentPullRequests()
+  if (studio.supports('pull-requests')) {
+    try {
+      pullRequests = pullRequestsFrom(getPullRequestService(studio), options.log)
+    } catch (error) {
+      options.log(`Sprint Engine cannot reach BuildDog's pull requests, so merges do not move tasks: ${messageOf(error)}`)
+    }
+  }
+  return { pullRequests, limits: unknownLimits() }
 }

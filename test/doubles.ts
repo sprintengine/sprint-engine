@@ -1,39 +1,7 @@
-// Stand-ins for the services the SDK does not have yet, which a test drives
-// by hand: a pull request source that merges on request, and a limit source
-// whose limits a test sets.
+// A stand-in for the plan limit service, which a test drives by hand: a limit
+// source whose limits a test sets.
 
-import { normaliseUrl } from '../extension/src/model'
-import type { LimitSource, LimitState, MergedPullRequest, PullRequestSource } from '../extension/src/sources'
-
-export type FakePullRequests = PullRequestSource & {
-  watched: Array<{ url: string; workspaceId: string | undefined }>
-  /** Merges a pull request, and tells whoever listens. */
-  merge(url: string): void
-}
-
-/** Pull requests; those named in `merged` merged before the test began. */
-export function fakePullRequests(merged: readonly string[] = []): FakePullRequests {
-  const listeners = new Set<(merged: MergedPullRequest) => void>()
-  const watched: FakePullRequests['watched'] = []
-  const done = new Set(merged.map(normaliseUrl))
-  return {
-    watched,
-    watch(url, workspaceId) {
-      watched.push({ url, workspaceId })
-    },
-    onMerged(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    async state(url) {
-      return done.has(normaliseUrl(url)) ? 'merged' : 'open'
-    },
-    merge(url) {
-      done.add(normaliseUrl(url))
-      for (const listener of listeners) listener({ url })
-    },
-  }
-}
+import type { LimitSource, LimitState } from '../extension/src/sources'
 
 export type FakeLimits = LimitSource & {
   /** Sets where a CLI's limit stands (for every model, or for one). */

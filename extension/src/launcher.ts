@@ -18,7 +18,7 @@ import type {
 
 import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
-import type { BoardIndex, BoardSettings, Holder, LimitWait, Task, TaskRow } from './model'
+import type { BoardIndex, BoardSettings, Holder, Lane, LimitWait, Task, TaskRow } from './model'
 import { chatName, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
 import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
@@ -49,6 +49,7 @@ type Job =
   | { kind: 'merged'; url: string }
   | { kind: 'catch-up' }
   | { kind: 'working' }
+  | { kind: 'watch' }
 
 /**
  * How long after a plan limit's reset a waiting task starts, so that it does
@@ -69,6 +70,18 @@ function matters(before: Task | null, after: Task): boolean {
   return JSON.stringify(pick(before)) !== JSON.stringify(pick(after))
 }
 
+// Whether a change can change which pull requests the board watches: a pull
+// request linked, a task entering or leaving Done or the archive, or a merge.
+function watchMatters(before: Task | null, after: Task): boolean {
+  const pullRequests = (task: Task) => task.links.filter((link) => link.kind === 'pull_request').map((link) => link.url)
+  if (!before) return pullRequests(after).length > 0
+  const pick = (task: Task) => [task.lane === 'done', task.archived, pullRequests(task), task.merged ?? []]
+  return JSON.stringify(pick(before)) !== JSON.stringify(pick(after))
+}
+
+/** The order in which tasks' pull requests are watched when the app's limit does not let the board watch them all. */
+const WATCH_ORDER: readonly Lane[] = ['in_progress', 'in_review', 'ready', 'triage']
+
 export function createLauncher(deps: LauncherDeps) {
   const { engine, boards, chats } = deps
   const queue: Job[] = []
@@ -83,7 +96,7 @@ export function createLauncher(deps: LauncherDeps) {
     if (stopped) return
     if (job.kind === 'pump' && queue.some((queued) => queued.kind === 'pump-all' || (queued.kind === 'pump' && queued.root === job.root))) return
     if (job.kind === 'pump-all' && queue.some((queued) => queued.kind === 'pump-all')) return
-    if (job.kind === 'working' && queue.some((queued) => queued.kind === 'working')) return
+    if ((job.kind === 'working' || job.kind === 'watch') && queue.some((queued) => queued.kind === job.kind)) return
     queue.push(job)
     const waking = wake
     wake = null
@@ -122,6 +135,7 @@ export function createLauncher(deps: LauncherDeps) {
   const run = async (job: Job): Promise<void> => {
     if (job.kind === 'pump') return pump(job.root)
     if (job.kind === 'working') return tellWorking()
+    if (job.kind === 'watch') return holdPullRequests()
     if (job.kind === 'pump-all') {
       for (const root of await boards.all()) await pump(root)
       return
@@ -156,24 +170,41 @@ export function createLauncher(deps: LauncherDeps) {
   }
 
   // --- After a start: what happened while the app was closed --------------
-  //
-  // The app's watch on a pull request does not outlive it, and a merge while
-  // it was closed is never sent as an event. So at start, every pull request
-  // of a task that is not Done is watched again, and one that merged in the
-  // meantime is recorded now.
 
   const catchUp = async (root: string): Promise<void> => {
     // A launch refused before the app closed may work now: an update can have
     // brought worktree support, or the owner can have chosen a CLI.
     await engine.clearFailedLaunches(root)
-    const index = await engine.readIndex(root)
-    for (const row of index.rows) {
-      if (row.lane === 'done') continue
-      for (const url of row.pullRequests) {
-        deps.pullRequests.watch(url, row.holder?.workspaceId)
-        if ((await deps.pullRequests.state(url)) === 'merged') await recordMerge(root, url)
+  }
+
+  // --- Pull requests: which ones the app watches --------------------------
+  //
+  // The app's watch on a pull request does not outlive the worker, and a
+  // merge while the app was closed is never sent as an event. So the worker
+  // watches again, when it starts, every pull request of a task that is
+  // neither Done nor archived. A watch answers first with where the pull
+  // request stands, so one that merged in the meantime is recorded then. The
+  // same list is held again after every change that can alter it and at
+  // every minute's check: that lets go of the pull requests of tasks that
+  // were done, archived or deleted, and asks again for those that the app's
+  // limits refused before.
+
+  const holdPullRequests = async (): Promise<void> => {
+    const wanted: Array<{ url: string; rank: number; order: number }> = []
+    // A board that cannot be read keeps everything held as it is, rather
+    // than letting go of its pull requests.
+    for (const root of await boards.all()) {
+      const index = await engine.readIndex(root)
+      for (const row of index.rows) {
+        if (row.archived || row.lane === 'done') continue
+        for (const url of row.pullRequests) {
+          if (row.merged?.includes(url)) continue
+          wanted.push({ url, rank: WATCH_ORDER.indexOf(row.lane), order: row.order })
+        }
       }
     }
+    wanted.sort((a, b) => a.rank - b.rank || a.order - b.order)
+    deps.pullRequests.hold(wanted.map((each) => each.url))
   }
 
   // --- Places: how many of the board's chats are working now ---------------
@@ -443,6 +474,7 @@ export function createLauncher(deps: LauncherDeps) {
       started = true
       void loop()
       enqueue({ kind: 'catch-up' })
+      enqueue({ kind: 'watch' })
       enqueue({ kind: 'pump-all' })
     },
 
@@ -465,11 +497,7 @@ export function createLauncher(deps: LauncherDeps) {
       for (const commit of commits) {
         roots.add(commit.root)
         const { before, after } = commit
-        for (const link of after.links) {
-          if (link.kind !== 'pull_request') continue
-          if (before?.links.some((known) => known.url === link.url && known.kind === 'pull_request')) continue
-          deps.pullRequests.watch(link.url, after.holder?.workspaceId)
-        }
+        if (watchMatters(before, after)) enqueue({ kind: 'watch' })
         const moved = matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')
         if (moved || after.stopping?.length) {
           enqueue({ kind: 'pump', root: commit.root })
@@ -489,9 +517,10 @@ export function createLauncher(deps: LauncherDeps) {
       enqueue({ kind: 'pump-all' })
     },
 
-    /** The regular check: start times, limit resets, and tasks that may start now. */
+    /** The regular check: start times, limit resets, tasks that may start now, and pull requests to watch. */
     tick(): void {
       enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'watch' })
     },
 
     pump(root: string): void {
