@@ -68,6 +68,7 @@ export function sampleBoard(now = Date.now()): BoardView {
     row('t11', 'done', 'One environment list in the interface', {
       featureId: 'f2',
       pullRequests: ['https://github.com/example/app/pull/785'],
+      merged: ['https://github.com/example/app/pull/785'],
       laneSince: now - 4 * 24 * HOUR,
     }),
   ]

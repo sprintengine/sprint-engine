@@ -814,12 +814,14 @@ export function createEngine(deps: EngineDeps) {
     /**
      * Moves every task that links this pull request to Done, and logs it. A
      * merge moves a task once: the app may report it again, and a task that
-     * the owner moved out of Done after the merge stays where it is.
+     * the owner moved out of Done after the merge stays where it is. A task
+     * that the owner had already put in Done stays there and records the
+     * merge too, so that its card can show the pull request as merged.
      */
     async markMerged(root: string, url: string) {
       return change(root, async (store, index, commits) => {
         const wanted = normaliseUrl(url)
-        const rows = index.rows.filter((row) => row.lane !== 'done' && row.pullRequests.includes(wanted))
+        const rows = index.rows.filter((row) => row.pullRequests.includes(wanted) && !row.merged?.includes(wanted))
         const moved: Task[] = []
         const failed: Array<{ id: string; message: string }> = []
         for (const row of rows) {
@@ -828,7 +830,7 @@ export function createEngine(deps: EngineDeps) {
             const task = await store.readTask(row.id)
             if (!task || task.merged?.includes(wanted)) continue
             const before = structuredClone(task)
-            moveTo(index, task, 'done')
+            if (task.lane !== 'done') moveTo(index, task, 'done')
             task.merged = [...(task.merged ?? []), wanted]
             note(task, { kind: 'engine' }, `Its pull request merged: ${url}`)
             await save(store, index, commits, before, task)

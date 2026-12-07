@@ -317,6 +317,21 @@ test('an In review card leads with its question, and a Done card with its merged
   ])
 })
 
+test('the merged mark is for a pull request whose merge BuildDog reported, not for Done', () => {
+  const open = 'https://github.com/example/app/pull/900'
+  const merged = 'https://github.com/example/app/pull/901'
+  const done = (more: Partial<TaskRow>): TaskRow => ({ ...rowOf('t11'), pullRequests: [open], merged: [], ...more })
+  // The owner dragged a task with an open pull request to Done.
+  assert.deepEqual(footerOf(done({}), context)[0], { kind: 'pull-request', merged: false, label: 'Pull request #900' })
+  // With several, the merged one is shown, wherever it is in the list.
+  assert.deepEqual(footerOf(done({ pullRequests: [merged, open], merged: [merged] }), context).slice(0, 2), [
+    { kind: 'pull-request', merged: true, label: 'Pull request #901, merged' },
+    { kind: 'text', text: '#901' },
+  ])
+  // Without a merge, the newest.
+  assert.equal((footerOf(done({ pullRequests: [merged, open] }), context)[0] as { label: string }).label, 'Pull request #900')
+})
+
 test('a moment reads as today, tomorrow or a date', () => {
   assert.equal(momentWords(new Date(2026, 11, 7, 22, 0).getTime(), NOW, 'en-GB'), 'today at 22:00')
   assert.equal(momentWords(new Date(2026, 11, 8, 9, 5).getTime(), NOW, 'en-GB'), 'tomorrow at 9:05')

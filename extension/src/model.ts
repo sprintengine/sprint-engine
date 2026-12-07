@@ -150,6 +150,8 @@ export type TaskRow = {
   note?: string
   /** True when the task links a mock-up. */
   mockup?: true
+  /** The pull requests whose merge BuildDog reported, as `pullRequests` spells them. */
+  merged?: string[]
   laneSince?: number
   updatedAt: number
 }
@@ -253,6 +255,7 @@ export function rowOf(task: Task): TaskRow {
   const latest = task.log.findLast((entry) => entry.written)
   if (latest) row.note = oneLine(latest.text, LIMITS.rowNote)
   if (task.links.some((link) => link.kind === 'mockup')) row.mockup = true
+  if (task.merged?.length) row.merged = task.merged
   if (task.laneSince !== undefined) row.laneSince = task.laneSince
   return row
 }

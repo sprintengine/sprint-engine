@@ -194,10 +194,14 @@ export function footerOf(row: TaskRow, context: CardContext): FooterPart[] {
     parts.push({ kind: 'working', label: row.lane === 'ready' ? 'A chat is starting' : 'An agent is working on it now' })
   }
   const words = waitingWords(row, context)
-  const url = row.pullRequests.at(-1)
+  // Done is no proof of a merge, since the owner may put any task there: the
+  // merged mark is for a pull request whose merge BuildDog reported. With
+  // several, the merged one is shown, else the newest.
+  const merges = row.pullRequests.filter((each) => row.merged?.includes(each))
+  const url = merges.at(-1) ?? row.pullRequests.at(-1)
   if (url) {
     const number = pullRequestNumber(url)
-    const merged = row.lane === 'done'
+    const merged = merges.includes(url)
     const name = number === null ? 'Pull request' : `Pull request #${number}`
     parts.push({ kind: 'pull-request', merged, label: merged ? `${name}, merged` : name })
     // With words to say, the number stays in the mark's tooltip.
