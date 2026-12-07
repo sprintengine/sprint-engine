@@ -28,15 +28,21 @@ export function takePrompt(task: Pick<Task, 'id' | 'title'>): string {
   ].join('\n')
 }
 
-export function sendBackPrompt(task: Pick<Task, 'id'>, note: string): string {
-  const longest = Math.max(2, ...Array.from(note.matchAll(/`+/g), (match) => match[0].length))
+/**
+ * Text inside a code fence that is longer than any run of backticks in it, so
+ * that nothing in the text can close the fence early.
+ */
+export function fenced(text: string, info = ''): string[] {
+  const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length))
   const fence = '`'.repeat(longest + 1)
+  return [`${fence}${info}`, ...text.split(/\r\n|\r|\n|\u2028|\u2029/), fence]
+}
+
+export function sendBackPrompt(task: Pick<Task, 'id'>, note: string): string {
   return [
     `The owner sent task ${task.id} back to you from review, with this note:`,
     '',
-    fence,
-    note,
-    fence,
+    ...fenced(note),
     '',
     `Carry on with the task. Call sprint_get with id "${task.id}" if you need the whole log again.`,
   ].join('\n')

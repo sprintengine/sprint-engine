@@ -14,6 +14,7 @@ import type { Boards } from './boards'
 import type { Caller, Engine } from './engine'
 import { OpError } from './errors'
 import { describeWho, LANE_TITLES, LIMITS, type Task, type TaskRow } from './model'
+import { fenced } from './prompt'
 import { StoreError } from './store'
 import * as read from './validate'
 
@@ -190,13 +191,20 @@ export function renderTask(task: Task, caller: Caller, featureName?: string): st
   if (task.archived) facts.push('Archived.')
   const lines = [`# ${task.id} ${task.title}`, '', facts.join(' ')]
   if (task.review) lines.push('', `The owner is asked: ${task.review}`)
-  lines.push('', '## Body', '', task.body.trim() || 'The task has no body beyond its title.')
+  // The body and each note are fenced when they span lines, so that nothing
+  // an agent writes can look like a heading or a log entry of the board's own.
+  const body = task.body.trim()
+  lines.push('', '## Body', '', ...(body ? fenced(body, 'markdown') : ['The task has no body beyond its title.']))
   if (task.links.length > 0) {
     lines.push('', '## Links', '')
     for (const link of task.links) lines.push(`- ${link.kind}: ${link.url}${link.title ? ` (${link.title})` : ''}`)
   }
   lines.push('', '## Log, oldest first', '')
-  for (const note of task.log) lines.push(`- ${when(note.at)}, ${describeWho(note.who)}: ${note.text}`)
+  for (const note of task.log) {
+    const head = `- ${when(note.at)}, ${describeWho(note.who)}:`
+    if (/[\r\n\u2028\u2029]/.test(note.text)) lines.push(head, ...fenced(note.text).map((line) => `  ${line}`))
+    else lines.push(`${head} ${note.text}`)
+  }
   return lines.join('\n')
 }
 
