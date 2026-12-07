@@ -86,8 +86,10 @@ export type LimitStop = {
   model?: string
   /** When the limit stopped the chat's turn. It names the stop, so the same stop is never resumed twice. */
   hitAt: number
-  /** When the limit lifts (epoch ms), or null when nothing said. */
+  /** When the limit lifts (epoch ms), as the chat's notice said it, or null when nothing said. */
   resetsAt: number | null
+  /** A later reset to wait for, when another window still held the chat back at the first one. */
+  heldUntil?: number
   /**
    * What became of the stop: the board told the chat to carry on, the chat
    * was stopped, it carried on without the board (the owner wrote to it, or

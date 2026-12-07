@@ -96,7 +96,15 @@ test('the board waits while a later window still holds the chat back', async () 
   fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'seven_day', status: 'rejected', resetsAt: weekly }] })
   await reset()
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.resetsAt, weekly)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.heldUntil, weekly)
+  // The checks in between, after the chat's notice lapsed at the first reset, keep waiting.
+  for (let i = 0; i < 3; i += 1) {
+    advance(HOUR)
+    worker.launcher.tick()
+    await settled()
+  }
+  assert.equal(sent().length, 0)
+  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
   // The later window resets, but the margin after it has not passed yet.
   advance(weekly + RESET_MARGIN_MS - 1 - now())
   worker.launcher.tick()

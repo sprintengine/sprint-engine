@@ -403,14 +403,15 @@ export function createLauncher(deps: LauncherDeps) {
         continue
       }
       const state = limitOf(known.cli, known.model)
+      const until = known.heldUntil ?? known.resetsAt
       if (state.known && state.limited) {
         // A later window holds it back too, such as a weekly limit behind the session one: wait for that one.
-        if (state.resetsAt !== null && (known.resetsAt === null || state.resetsAt > known.resetsAt)) {
-          await engine.setLimitStop(root, row.id, { ...known, resetsAt: state.resetsAt })
+        if (state.resetsAt !== null && (until === null || state.resetsAt > until)) {
+          await engine.setLimitStop(root, row.id, { ...known, heldUntil: state.resetsAt })
         }
         continue
       }
-      const due = known.resetsAt !== null ? now >= known.resetsAt + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
+      const due = until !== null ? now >= until + RESET_MARGIN_MS : state.known && now >= known.hitAt + RESET_MARGIN_MS
       if (!due) continue
       const sent = await chats.send(
         { workspaceId: holder.workspaceId, agentId: holder.agentId },
