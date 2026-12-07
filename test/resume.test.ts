@@ -145,7 +145,7 @@ test('a chat that the owner wrote to before the reset is not told to carry on', 
   assert.equal(sent().length, 0)
 })
 
-test('a chat that was stopped before the reset is not brought back, and the log says why', async () => {
+test('a chat that is no longer running when the limit resets is not brought back, and the log says so', async () => {
   const { engine, stop, reset, sent, ref, conversations, settled } = await working()
   await stop()
   conversations.setStatus(ref, 'absent')
@@ -154,7 +154,8 @@ test('a chat that was stopped before the reset is not brought back, and the log 
   assert.equal(sent().length, 0)
   const task = await engine.get(ROOT, 't1')
   assert.equal(task.limitStop?.outcome, 'stopped')
-  assert.match(task.log.at(-1)?.text ?? '', /was stopped before the limit reset/)
+  assert.match(task.log.at(-1)?.text ?? '', /the chat was no longer running when the limit reset/)
+  assert.doesNotMatch(task.log.at(-1)?.text ?? '', /owner/)
 })
 
 test('a task that left In progress is not resumed', async () => {

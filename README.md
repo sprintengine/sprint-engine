@@ -153,8 +153,8 @@ The board leaves the chat alone in these cases:
 - The chat works again by itself, or BuildDog's notice went away before the
   reset because you wrote to the chat or dismissed the notice. The task's log
   says that the notice went away, so the board left the chat alone.
-- The chat was stopped while BuildDog was open. The task's log says that it
-  was not resumed and why.
+- The chat was no longer running when the limit reset, for instance because
+  it was stopped while BuildDog was open. The task's log says so.
 - Its task left In progress, for instance to In review or the archive.
 
 When a later window still holds the chat back, such as a weekly limit behind

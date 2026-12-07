@@ -399,8 +399,8 @@ export function createLauncher(deps: LauncherDeps) {
   // at most once for each stop. The board leaves the chat alone when BuildDog
   // has a resume scheduled for it, when it works again by itself, when
   // BuildDog's notice went away before the reset (the owner wrote to the chat
-  // or dismissed the notice), when it was stopped, and when its task leaves
-  // In progress.
+  // or dismissed the notice), when it is no longer running at the reset, and
+  // when its task leaves In progress.
 
   // A chat that a limit stopped gives up its place among the number of
   // agents at once. Its resume is a start like any other: it waits for a free
@@ -484,10 +484,6 @@ export function createLauncher(deps: LauncherDeps) {
         await end('carried_on')
         continue
       }
-      if (status === 'stopped' || status === 'failed' || (status === 'absent' && seenLive.has(holder.agentId))) {
-        await end('stopped', 'A plan limit stopped the chat of this task, and the chat was stopped before the limit reset, so the board did not tell it to carry on.')
-        continue
-      }
       const until = known.heldUntil ?? known.resetsAt
       if (state.known && state.limited) {
         // A later window holds it back too, such as a weekly limit behind the session one: wait for that one.
@@ -503,7 +499,14 @@ export function createLauncher(deps: LauncherDeps) {
       // while the plan still refused turns.
       const timed = until === null || now >= until + RESET_MARGIN_MS
       const reset = until === null || known.afterResume ? lifted && timed : timed
-      if (reset) groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)
+      if (!reset) continue
+      // The board cannot tell why a chat ended, only that it is no longer
+      // running now that the limit has reset: then it is not brought back.
+      if (status === 'stopped' || status === 'failed' || (status === 'absent' && seenLive.has(holder.agentId))) {
+        await end('stopped', 'A plan limit stopped the chat of this task, and the chat was no longer running when the limit reset, so the board did not tell it to carry on.')
+        continue
+      }
+      groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)
     }
     for (const [commandId, group] of onTheirWay) {
       dispatchResume(root, group.rows.map((row) => row.id), group.holder, group.stop, commandId)
