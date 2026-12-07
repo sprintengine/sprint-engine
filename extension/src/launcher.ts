@@ -697,7 +697,7 @@ export function createLauncher(deps: LauncherDeps) {
       result = { ok: false, code: 'conversation_start_failed', message: error instanceof Error ? error.message : String(error) }
     }
     if (!result.ok) {
-      await engine.launchFailed(root, task.id, commandId, result.message)
+      await gone(engine.launchFailed(root, task.id, commandId, result.message))
       return
     }
     const conversation = result.conversation
@@ -709,9 +709,20 @@ export function createLauncher(deps: LauncherDeps) {
       ownChat: true,
       since: deps.now(),
     }
-    const assigned = await engine.assignLaunched(root, task.id, holder, commandId)
-    // The task moved while the chat was starting: the chat has nothing to do.
+    // The task moved, was archived or was deleted while the chat was starting:
+    // the chat has nothing to do, and nothing else would ever stop it.
+    const assigned = await gone(engine.assignLaunched(root, task.id, holder, commandId))
     if (!assigned) await chats.stop({ workspaceId: conversation.workspaceId, agentId: conversation.agentId })
+  }
+
+  /** The answer of a change to a task, or null when the task no longer exists. */
+  const gone = async <T>(work: Promise<T>): Promise<T | null> => {
+    try {
+      return await work
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'not_found') return null
+      throw error
+    }
   }
 
   return {
@@ -791,6 +802,17 @@ export function createLauncher(deps: LauncherDeps) {
       enqueue({ kind: 'merged', url })
     },
 
+    /**
+     * A pull request closed without a merge, or opened again. Nothing on the
+     * board changes, but a task's detail shows the pull request's state, so
+     * each board that watches it tells its surfaces to read again.
+     */
+    pullRequestChanged(url: string): void {
+      for (const [root, wanted] of wantedBy) {
+        if (wanted.some((each) => each.url === url)) deps.emit('board.changed', { board: boardKey(root) })
+      }
+    },
+
     /** Waits for a chat the board is starting for this task. */
     async beforeTake(root: string, id: string): Promise<void> {
       await pending.get(`${root}\n${id}`)?.catch(() => {})
@@ -802,6 +824,16 @@ export function createLauncher(deps: LauncherDeps) {
       const chat = (await chats.list()).find((known) => known.agentId === agentId)
       if (!chat) return { ownChat: false }
       return { ownChat: true, ...(chat.modelId ? { model: chat.modelId } : {}) }
+    },
+
+    /** The name of a chat that the extension started, for the task's detail; none for any other chat. */
+    async chatName(agentId: string): Promise<string | undefined> {
+      if (!chats) return undefined
+      try {
+        return (await chats.list()).find((known) => known.agentId === agentId)?.name || undefined
+      } catch {
+        return undefined
+      }
     },
 
     /**

@@ -20,16 +20,17 @@ export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
 // --- How many cards a lane draws ---------------------------------------------
 //
 // BuildDog refuses a render of more than 5,000 nodes or 512 KiB, and then
-// keeps the panel's last good render without a word. A card with all of its
-// marks, a long title and a long note costs about ten nodes and 700 bytes, so
-// the board draws at most a few hundred cards: the newest ones in Done, and
-// the first ones in every other lane, with the lane's real count and a
-// sentence in its foot for the rest.
+// keeps the panel's last good render without a word. The board and the task's
+// drawer are one render. A card with all of its marks, a long title, a long
+// note and its context menu costs about 16 nodes and 1.6 KiB, and the largest
+// drawer about 110 KiB, so the board draws about two hundred cards: the newest
+// ones in Done, and the first ones in every other lane, with the lane's real
+// count and a sentence in its foot for the rest.
 
 /** The cards that Done draws: the tasks that entered it last. */
-export const DONE_SHOWN = 50
+export const DONE_SHOWN = 20
 /** The cards that every other lane draws, in the owner's order. */
-export const LANE_SHOWN = 100
+export const LANE_SHOWN = 50
 
 /**
  * What a lane draws of its tasks, and how many it leaves out. A lane that is
@@ -70,6 +71,8 @@ export type PendingMove = {
   index?: number
   /** When the person made the move: a card moved into Done is drawn as its newest. */
   at: number
+  /** The lane that the person saw the task in, when the move only makes sense from there, as Done does from review. */
+  from?: Lane
   /** How many board reads had started when the worker answered; a later read shows the move. */
   settledAt?: number
 }
@@ -148,6 +151,21 @@ export function placeAmongAll(lanes: Lanes, id: string, lane: Lane, index: numbe
   if (anchor) return others.indexOf(anchor)
   const last = visible.at(-1)
   return last ? others.indexOf(last) + 1 : others.length
+}
+
+// --- How many archived tasks the drawer lists ----------------------------------
+//
+// The archive can hold as many tasks as the board's index, and its list is
+// drawn in the drawer over the board, in place of a task's detail. A row
+// with its context menu costs about five nodes and 700 bytes, so the list
+// draws the most recently changed ones, with a sentence for the rest.
+
+/** The archived tasks that the drawer lists. */
+export const ARCHIVED_SHOWN = 100
+
+/** The sentence under the archive's list for the tasks that it does not draw. */
+export function hiddenArchivedWords(hidden: number): string {
+  return `${hidden} older archived ${hidden === 1 ? 'task is' : 'tasks are'} not shown.`
 }
 
 // --- How many features the list draws ----------------------------------------
@@ -286,7 +304,8 @@ function waitingWords(row: TaskRow, context: CardContext): string | null {
   if (row.limitWait) return row.limitWait.until ? `Waits until ${when(row.limitWait.until)}` : 'Waits for its plan limit'
   if (row.lane !== 'ready' || row.holder) return null
   if (row.launch && !row.launch.failed) return 'Starting a chat'
-  if (row.start?.kind === 'at') return `Starts at ${when(row.start.at)}`
+  // A start whose moment has passed, a start "now" among them, waits for a place among the agents at once.
+  if (row.start?.kind === 'at') return row.start.at <= context.now ? 'Waits for a free agent' : `Starts at ${when(row.start.at)}`
   if (row.start?.kind === 'reset') return `Waits until ${when(row.start.after)}`
   if (!row.launch && context.settings.pickUpReady) return 'Waits for a free agent'
   return null

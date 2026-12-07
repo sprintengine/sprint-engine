@@ -9,7 +9,7 @@
 // panel reads the board again and drops what the new read already shows.
 
 import { atom, derived, host, read, set, update, worker } from '@builddog/extension-sdk/components'
-import type { BoardMove } from '@builddog/extension-sdk/components'
+import type { AgentChoice, BoardMove } from '@builddog/extension-sdk/components'
 
 import type { BoardView, SprintMethods } from '../methods'
 import { LANES, type Lane, type TaskRow } from '../model'
@@ -33,10 +33,14 @@ export const pendingAdds = atom<PendingAdd[]>([])
 export const pickUpSaving = atom<boolean | null>(null)
 /** The worker's answer when it refused to change the switch. */
 export const pickUpRefusal = atom<string | null>(null)
+/**
+ * An agent that the person chose in a picker, while the worker saves it: for
+ * the board, or for one task by its id. The picker shows it meanwhile, so it
+ * does not flick back to the old choice before the worker answers.
+ */
+export const agentSaving = atom<{ for: string; cli: string; model?: string } | null>(null)
 /** The feature that the board shows, or null for every feature. Keyed, so a development reload keeps it. */
 export const featureFilter = atom<string | null>('board.feature', null)
-/** The card that was pressed last. The task's detail will open for it. */
-export const selectedTask = atom<string | null>('board.selected', null)
 export const taskDraft = atom('board.taskDraft', '')
 /** The adds that this panel made since it opened: their tokens, and the ids that the worker gave their tasks. */
 export const addedHere = atom<{ tokens: string[]; ids: string[] }>({ tokens: [], ids: [] })
@@ -65,9 +69,16 @@ export function shownFeature(): string | null {
 export const isShown = (row: TaskRow, feature: string | null): boolean => feature === null || row.featureId === feature
 
 /** The worker's methods that read; the rest operate. */
-const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>(['board.get', 'task.get', 'feature.list', 'settings.get'])
+const READS: ReadonlySet<keyof SprintMethods> = new Set<keyof SprintMethods>([
+  'board.get',
+  'board.archived',
+  'task.get',
+  'task.detail',
+  'feature.list',
+  'settings.get',
+])
 
-async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
+export async function call<M extends keyof SprintMethods>(method: M, params: Params<M>): Promise<Answer<SprintMethods[M]['result']>> {
   if (!workspaceId) return { ok: false, code: 'invalid', message: 'Open this panel in a project to see its board.' }
   const ask = READS.has(method) ? worker.read : worker.operate
   try {
@@ -79,8 +90,8 @@ async function call<M extends keyof SprintMethods>(method: M, params: Params<M>)
 }
 
 /** Says a refusal in a toast, which is where BuildDog puts what went wrong with an action. */
-function report(message: string): void {
-  host.call('toast', { tone: 'error', message }).catch(() => set(loadError, message))
+export function report(message: string, tone: 'error' | 'warn' | 'neutral' = 'error'): void {
+  host.call('toast', { tone, message }).catch(() => set(loadError, message))
 }
 
 // --- Reading the board -------------------------------------------------------
@@ -108,11 +119,16 @@ export async function refresh(): Promise<void> {
   update(pendingAdds, (list) => unseen(list).filter((add) => !addIsIn(answer.result, add)))
 }
 
-/** The worker's push: the board changed. A push for another project's board is not for this panel. */
-export function heard(payload: unknown): void {
+/** Whether a push of the worker's is for this panel's board: a push for another project's board is not. */
+export function isMine(payload: unknown): boolean {
   const board = (payload as { board?: unknown } | undefined)?.board
   const mine = read(snapshot)?.board
-  if (mine === undefined || board === undefined || board === mine) void refresh()
+  return mine === undefined || board === undefined || board === mine
+}
+
+/** The worker's push: the board changed. */
+export function heard(payload: unknown): void {
+  if (isMine(payload)) void refresh()
 }
 
 // --- Moving a card -----------------------------------------------------------
@@ -127,37 +143,67 @@ let moving: Promise<void> = Promise.resolve()
  * and the card is found by its id rather than by `fromLaneId`.
  */
 export function moveCard(move: BoardMove): void {
+  placeCard(move)
+}
+
+/**
+ * A move as `moveCard` makes it, which `from` limits to a task that the panel
+ * still draws in that lane. True when the move was made.
+ */
+function placeCard(move: BoardMove, from?: Lane): boolean {
   const view = read(snapshot)
-  if (!view || !(LANES as readonly string[]).includes(move.toLaneId)) return
+  if (!view || !(LANES as readonly string[]).includes(move.toLaneId)) return false
   const lane = move.toLaneId as Lane
   const feature = shownFeature()
   let sent: PendingMove | null = null
   update(pendingMoves, (old) => {
     const now = drawnLanes(view, old, read(pendingAdds))
     const holder = LANES.find((each) => now[each].some((row) => row.id === move.cardId))
-    if (!holder) return old
+    if (!holder || (from !== undefined && holder !== from)) return old
     // Done is drawn newest first, so a card moved into it goes on top, and
     // a move within it has no place to keep.
     if (lane === 'done') {
       if (holder === 'done') return old
       const newest = Math.max(0, ...now.done.map((row) => row.laneSince ?? 0))
-      sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1) }
+      sent = { seq: ++moveSeq, id: move.cardId, lane, at: Math.max(Date.now(), newest + 1), ...(from ? { from } : {}) }
       return [...old, sent]
     }
     const drawn = new Set(cardsToDraw(lane, now[lane].filter((row) => isShown(row, feature)), isAddedHere).rows.map((row) => row.id))
     const index = placeAmongAll(now, move.cardId, lane, move.index, (row) => drawn.has(row.id))
     if (index === null) return old
-    sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now() }
+    sent = { seq: ++moveSeq, id: move.cardId, lane, index, at: Date.now(), ...(from ? { from } : {}) }
     return [...old, sent]
   })
-  if (sent) send(sent)
+  if (!sent) return false
+  send(sent)
+  return true
+}
+
+/**
+ * A move from a menu: the task goes to the end of the lane, or to the top of
+ * Done, as a drag past the last card would put it. It takes the same path as
+ * a drag, so it is applied to the pending moves as they are now. A move that
+ * only makes sense from one lane, such as Done for a task in review, names
+ * it in `only`: the panel does not make it once the task has left that lane,
+ * and the worker refuses it when the task left it before the move arrived.
+ */
+export function moveTaskTo(id: string, lane: Lane, only?: Lane): boolean {
+  const now = read(lanes)
+  const from = now ? LANES.find((each) => now[each].some((row) => row.id === id)) : undefined
+  if (!from || from === lane) return false
+  return placeCard({ cardId: id, fromLaneId: from, toLaneId: lane, index: Number.MAX_SAFE_INTEGER }, only)
 }
 
 function send(move: PendingMove): void {
   moving = moving.then(async () => {
     // A move dropped after an earlier one was refused is never sent.
     if (!read(pendingMoves).some((each) => each.seq === move.seq)) return
-    const answer = await call('task.move', { id: move.id, lane: move.lane, ...(move.index === undefined ? {} : { index: move.index }) })
+    const answer = await call('task.move', {
+      id: move.id,
+      lane: move.lane,
+      ...(move.index === undefined ? {} : { index: move.index }),
+      ...(move.from ? { from: move.from } : {}),
+    })
     if (answer.ok) {
       update(pendingMoves, (list) => list.map((each) => (each.seq === move.seq ? { ...each, settledAt: started } : each)))
     } else {
@@ -229,8 +275,19 @@ export async function setPickUp(on: boolean): Promise<void> {
   void refresh()
 }
 
-export function selectTask(id: string): void {
-  set(selectedTask, id)
+/**
+ * The board's agent, from the picker in the header: the CLI and model that a
+ * task without its own runs on. The effort that the picker also reports is
+ * not kept, because the conversation service cannot start a chat with one.
+ */
+export async function setBoardAgent(choice: AgentChoice): Promise<void> {
+  const saving = { for: 'board', cli: choice.cli, ...(choice.model ? { model: choice.model } : {}) }
+  set(agentSaving, saving)
+  const answer = await call('settings.set', { cli: choice.cli, model: choice.model ?? null })
+  if (answer.ok) update(snapshot, (view) => (view ? { ...view, settings: answer.result } : view))
+  else report(answer.message)
+  update(agentSaving, (now) => (now === saving ? null : now))
+  void refresh()
 }
 
 export function showFeature(id: string | null): void {

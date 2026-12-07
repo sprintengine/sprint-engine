@@ -6,10 +6,24 @@ import { test } from 'node:test'
 
 import { type MountedPanel, mountPanel, type PanelTreeNode } from '@builddog/extension-sdk/testing'
 
+import { BODY_SHOWN, bodyToDraw } from '../extension/src/board/detail'
 import { moveCard } from '../extension/src/board/state'
-import { type CardContext, FEATURE_NAME_MAX, FEATURES_SHOWN, featuresToDraw, footerOf, momentWords, supportingLine } from '../extension/src/board/view'
-import type { BoardView } from '../extension/src/methods'
-import { type Lane, LIMITS, oneLine, type TaskRow } from '../extension/src/model'
+import { askDelete, closeDelete, closeDrawer, closeTask, openArchive, openTaskDrawer, writeReply } from '../extension/src/board/task-state'
+import {
+  ARCHIVED_SHOWN,
+  type CardContext,
+  DONE_SHOWN,
+  FEATURE_NAME_MAX,
+  FEATURES_SHOWN,
+  featuresToDraw,
+  footerOf,
+  LANE_SHOWN,
+  momentWords,
+  supportingLine,
+} from '../extension/src/board/view'
+import type { BoardView, TaskDetail } from '../extension/src/methods'
+import { type Lane, LIMITS, type Note, oneLine, type TaskRow } from '../extension/src/model'
+import { NO_BOARD_AGENT } from '../extension/src/board/header'
 import * as panel from '../extension/src/panel'
 import { sampleBoard } from '../extension/src/panel.check'
 import { ROOT, setup } from './harness'
@@ -17,9 +31,15 @@ import { manifest } from './manifest'
 
 const ws = { workspaceId: 'ws-app' }
 
+/** The chat runtimes that BuildDog's agent picker lists on this machine. */
+const RUNTIMES = [
+  { id: 'claude-code', label: 'Claude Code', available: true, models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }], lastSelected: true },
+  { id: 'codex', label: 'Codex', available: true, models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }], lastSelected: false },
+]
+
 async function open(options: Parameters<typeof setup>[0] = {}) {
   const board = await setup(options)
-  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app' })
+  const view = await mountPanel(panel, { manifest, main: board.fake, panelId: 'board', workspaceId: 'ws-app', chatRuntimes: RUNTIMES })
   await view.settled()
   return { ...board, view }
 }
@@ -301,25 +321,30 @@ test('a feature typed under the list is added and shown', async () => {
   await view.unmount()
 })
 
-test('the switch turns pick-up on, and is off and disabled, saying why, while the board has no agent', async () => {
+test('the board’s agent is chosen in the header, and with one the switch turns pick-up on', async () => {
   const label = 'Agents pick up ready tasks, 3 at a time'
-  const why = 'The board’s agent cannot be chosen yet, so agents do not pick up tasks by themselves.'
-  const bare = await open({ boardCli: null })
-  const off = bare.view.find({ type: 'Switch', label })
+  const picker = { label: 'Agent for the board’s tasks' }
+  const { engine, view } = await open({ boardCli: null })
+  const off = view.find({ type: 'Switch', label })
   assert.equal(off?.props.checked, false)
   assert.equal(off?.props.disabled, true)
-  assert.ok(bare.view.find({ type: 'Text', text: why }))
-  // No Select stands in for the agent picker.
-  assert.equal(bare.view.find({ type: 'Select' }), null)
-  await bare.view.unmount()
+  assert.ok(view.find({ type: 'Text', text: NO_BOARD_AGENT }))
+  // The picker stands on BuildDog's first runtime, which the board has not chosen.
+  assert.equal(view.valueOf(picker), null)
 
-  const { engine, view } = await open()
-  assert.equal(view.find({ type: 'Text', text: why }), null)
+  await view.pick(picker, { cli: 'codex', model: 'gpt-5.5', effort: 'high' })
+  await view.settled()
+  // The effort is not kept: the conversation service cannot start a chat with one.
+  assert.deepEqual(await engine.settings(ROOT), { pickUpReady: false, maxAgents: 3, cli: 'codex', model: 'gpt-5.5' })
+  assert.deepEqual(view.valueOf(picker), { cli: 'codex', model: 'gpt-5.5' })
+  assert.equal(view.find({ type: 'Text', text: NO_BOARD_AGENT }), null)
   assert.equal(view.find({ type: 'Switch', label })?.props.disabled, undefined)
   await view.toggle({ label })
   await view.settled()
   assert.equal(view.valueOf({ label }), true)
   assert.equal((await engine.settings(ROOT)).pickUpReady, true)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
 
@@ -339,16 +364,6 @@ test('a refusal to change the switch is shown under it as the worker words it', 
   await view.settled()
   assert.equal(view.valueOf({ label }), false)
   assert.ok(view.find({ type: 'Text', text: refusal }))
-  await view.unmount()
-})
-
-test('pressing a card selects it, for the detail to open beside the board', async () => {
-  const { engine, owner, view } = await open()
-  await engine.add(ROOT, { title: 'A' }, owner)
-  await view.post('board.changed', {})
-  await view.settled()
-  await view.press({ type: 'BoardCard', label: 'A' })
-  assert.equal(view.find({ type: 'BoardCard', label: 'A' })?.props.selected, true)
   await view.unmount()
 })
 
@@ -454,7 +469,7 @@ test('the sample board draws every kind of card as BuildDog would, with no warni
   const card = nodes(view.tree(), 'BoardCard').find((each) => each.props.id === 't9')
   assert.deepEqual(
     card?.children.map((child) => (typeof child === 'string' ? child : child.type)),
-    ['AgentIcon', 'Icon', 'Text', 'RelativeTime'],
+    ['AgentIcon', 'Icon', 'Text', 'RelativeTime', 'Menu'],
   )
   assert.equal(nodes(card ?? null, 'AgentIcon')[0]?.props.model, 'gpt-6.1-sol')
   assert.deepEqual(view.errors, [])
@@ -510,27 +525,36 @@ function cost(tree: PanelTreeNode | null): { nodes: number; bytes: number } {
 }
 
 /**
+ * Text of `length` characters, each of which BuildDog's measure counts twice,
+ * because the measure is the JSON of the props: quotes and backslashes. These
+ * are the costliest characters that the panel keeps. A control character or a
+ * lone half of a surrogate pair costs six, and the panel drops them.
+ */
+const costly = (length: number): string => '"\\'.repeat(Math.ceil(length / 2)).slice(0, length)
+/** The same for a body, which also keeps its line breaks and tabs, each of which JSON writes two characters long. */
+const costlyBody = (length: number): string => '"\\\n\t'.repeat(Math.ceil(length / 4)).slice(0, length)
+
+/**
  * A board of `perLane` tasks in each lane, every card as costly as a card can
  * be: each field that reaches a card holds the most that the worker accepts,
- * in characters that JSON doubles ("), and every mark is on. It has
+ * in the costliest characters that the panel keeps, and every mark is on. It has
  * `featureCount` features, each with the longest name, and the tasks are
  * spread over them.
  */
 function bigBoard(perLane: number, now = Date.now(), featureCount = FEATURES_SHOWN + 30): BoardView {
   const board = sampleBoard(now)
-  const quotes = (length: number) => '"'.repeat(length)
   // Ids are 1 to 128 of these characters (validate.agentId).
   const id128 = `a${'b'.repeat(127)}`
   const template = board.features[0]
   assert.ok(template)
-  board.features = Array.from({ length: featureCount }, (_, i) => ({ ...template, id: `f${i + 1}`, name: quotes(LIMITS.featureName) }))
+  board.features = Array.from({ length: featureCount }, (_, i) => ({ ...template, id: `f${i + 1}`, name: costly(LIMITS.featureName) }))
   let n = 0
   for (const lane of board.lanes) {
     lane.tasks = Array.from({ length: perLane }, () => {
       n += 1
       return {
         id: `t${n}`,
-        title: quotes(LIMITS.title),
+        title: costly(LIMITS.title),
         lane: lane.lane,
         order: n,
         archived: false,
@@ -538,10 +562,10 @@ function bigBoard(perLane: number, now = Date.now(), featureCount = FEATURES_SHO
         holder: { workspaceId: 'ws-app', agentId: `chat-${n}`, cliId: id128, model: id128, ownChat: true },
         cli: id128,
         model: id128,
-        note: quotes(LIMITS.rowNote),
-        review: quotes(LIMITS.review),
+        note: costly(LIMITS.rowNote),
+        review: costly(LIMITS.review),
         // A launch failure is the app's message, of any length.
-        launch: { at: now, commandId: 'c', failed: quotes(5000) },
+        launch: { at: now, commandId: 'c', failed: costly(5000) },
         // Triage shows the feature's name where other lanes show a pull request.
         pullRequests: lane.lane === 'triage' ? [] : [`https://github.com/example/app/pull/${'9'.repeat(280)}`, 'https://github.com/example/app/pull/999999999'],
         mockup: true,
@@ -565,14 +589,14 @@ test('a board of 2,000 tasks and 70 features draws inside the catalogue’s limi
   assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
   const lanes = nodes(view.tree(), 'Lane')
   assert.deepEqual(lanes.map((lane) => [lane.props.id, lane.props.count, nodes(lane, 'BoardCard').length]), [
-    ['triage', 400, 100],
-    ['ready', 400, 100],
-    ['in_progress', 400, 100],
-    ['in_review', 400, 100],
-    ['done', 400, 50],
+    ['triage', 400, LANE_SHOWN],
+    ['ready', 400, LANE_SHOWN],
+    ['in_progress', 400, LANE_SHOWN],
+    ['in_review', 400, LANE_SHOWN],
+    ['done', 400, DONE_SHOWN],
   ])
-  assert.equal(view.findAll({ type: 'Text', text: '300 more tasks are not shown.' }).length, 4)
-  assert.ok(view.find({ type: 'Text', text: '350 older tasks are not shown.' }))
+  assert.equal(view.findAll({ type: 'Text', text: `${400 - LANE_SHOWN} more tasks are not shown.` }).length, 4)
+  assert.ok(view.find({ type: 'Text', text: `${400 - DONE_SHOWN} older tasks are not shown.` }))
   // Done draws the tasks that entered it last, newest first.
   const done = lanes[4]
   const since = nodes(done ?? null, 'BoardCard').map((card) => Number(String(card.props.id).slice(1)))
@@ -582,6 +606,170 @@ test('a board of 2,000 tasks and 70 features draws inside the catalogue’s limi
   assert.equal(rows.length, FEATURES_SHOWN + 1)
   assert.ok(rows.every((row) => String(row.props.title).length <= FEATURE_NAME_MAX))
   assert.ok(view.find({ type: 'Text', text: '30 more features are not shown.' }))
+  await view.unmount()
+})
+
+/**
+ * The costliest task that a drawer can show, in `lane`: every field holds the
+ * most that the worker accepts, in the costliest characters that the panel
+ * keeps, with every link that a task keeps and every note that its log keeps.
+ */
+function biggestDetail(row: TaskRow, now = Date.now()): TaskDetail {
+  const id128 = `a${'b'.repeat(127)}`
+  // Links are drawn pull requests first, and a pull request's address is short,
+  // so the costliest links are the others, each with the longest address.
+  const links = Array.from({ length: LIMITS.links }, (_, i) => ({
+    kind: i % 2 === 0 ? ('mockup' as const) : ('other' as const),
+    url: `https://example.com/${i}/${costly(LIMITS.url - 30)}`,
+    title: costly(LIMITS.linkTitle),
+    addedAt: now,
+  }))
+  const log: Note[] = Array.from({ length: LIMITS.notes }, (_, i) => ({
+    at: now - i * 60_000,
+    who: i % 2 === 0 ? { kind: 'agent', cliId: id128, name: costly(60) } : { kind: 'owner' },
+    text: costly(LIMITS.note),
+    written: true,
+  }))
+  return {
+    task: {
+      id: row.id,
+      title: costly(LIMITS.title),
+      body: costlyBody(LIMITS.body),
+      lane: row.lane,
+      order: row.order,
+      links,
+      log,
+      logDropped: 5000,
+      holder: { workspaceId: 'ws-app', agentId: 'chat-1', cliId: id128, model: id128, ownChat: true, since: now },
+      cli: id128,
+      model: id128,
+      // A start at a set time draws the time field too.
+      start: { kind: 'at', at: now + 86_400_000 },
+      review: costly(LIMITS.review),
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    closed: [],
+    chatName: costly(500),
+  }
+}
+
+test('a full board with the largest drawer open still draws inside the catalogue’s limits', async () => {
+  const big = bigBoard(400)
+  for (const lane of ['triage', 'ready', 'in_progress', 'in_review', 'done'] as const) {
+    const row = big.lanes.find((each) => each.lane === lane)?.tasks[0]
+    assert.ok(row)
+    const detail = biggestDetail(row)
+    const view = await mountPanel(panel, {
+      manifest,
+      panelId: 'board',
+      results: {
+        'worker.read': (params: unknown) => {
+          const { method } = params as { method: string }
+          if (method === 'task.detail') return { ok: true, result: detail }
+          return { ok: true, result: big }
+        },
+      },
+    })
+    await view.settled()
+    openTaskDrawer(row.id)
+    await view.settled()
+    // The longest answer that the person can write to a task in review, and the dialog that asks before a delete.
+    if (lane === 'in_review') writeReply(row.id, costly(LIMITS.note))
+    askDelete(row, costly(LIMITS.title))
+    await view.settled()
+    assert.equal(view.valueOf({ type: 'Drawer' }), true)
+    assert.deepEqual(view.errors, [], lane)
+    const drawn = cost(view.tree())
+    assert.ok(drawn.nodes < 5000, `${lane}: ${drawn.nodes} nodes`)
+    assert.ok(drawn.bytes < 512 * 1024, `${lane}: ${drawn.bytes} bytes`)
+    // The chat that holds the task and its 20 links, of which the drawer draws 10.
+    assert.ok(view.find({ type: 'Text', text: '11 more links are not shown.' }), lane)
+    assert.ok(view.find({ type: 'Text', text: '5170 older notes are not shown.' }), lane)
+    assert.ok(view.find({ type: 'Text', text: 'The rest of the body is too long to show here.' }), lane)
+    closeDelete(row.id)
+    closeTask(row.id)
+    await view.unmount()
+  }
+})
+
+test('characters that JSON writes six characters long are dropped, so a board and a drawer of them stay inside the limits', async () => {
+  // A lone half of a surrogate pair and a control character each cost six in BuildDog's measure.
+  const lone = (length: number) => '\uD800'.repeat(length)
+  const big = bigBoard(400)
+  for (const lane of big.lanes) {
+    for (const task of lane.tasks) {
+      task.title = lone(LIMITS.title)
+      task.note = lone(LIMITS.rowNote)
+      task.review = lone(LIMITS.review)
+    }
+  }
+  for (const feature of big.features) feature.name = lone(LIMITS.featureName)
+  const row = big.lanes[3]?.tasks[0]
+  assert.ok(row)
+  const detail = biggestDetail(row)
+  detail.task.title = lone(LIMITS.title)
+  detail.task.body = '\u0001'.repeat(BODY_SHOWN)
+  detail.task.review = lone(LIMITS.review)
+  for (const link of detail.task.links) link.title = lone(LIMITS.linkTitle)
+  for (const note of detail.task.log) note.text = '\u0001'.repeat(LIMITS.note)
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    results: {
+      'worker.read': (params: unknown) => {
+        const { method } = params as { method: string }
+        if (method === 'task.detail') return { ok: true, result: detail }
+        return { ok: true, result: big }
+      },
+    },
+  })
+  await view.settled()
+  openTaskDrawer(row.id)
+  await view.settled()
+  assert.deepEqual(view.errors, [])
+  const drawn = cost(view.tree())
+  assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
+  assert.ok(drawn.nodes < 5000, `${drawn.nodes} nodes`)
+  const json = JSON.stringify(view.tree())
+  assert.ok(!/\\u(?:d8|00)/i.test(json), 'no escaped character is left in the render')
+  // A body of nothing but control characters draws no Markdown at all.
+  assert.equal(view.findAll({ type: 'Markdown' }).length, 0)
+  closeTask(row.id)
+  await view.unmount()
+})
+
+test('the drawer drops control characters other than line breaks and tabs, and lone halves of a surrogate pair, from what it draws', () => {
+  assert.deepEqual(bodyToDraw('a\u0001b\r\n\tc\uD800d\uD83D\uDE00'), { text: 'ab\n\tcd\uD83D\uDE00', cut: false })
+  assert.equal(oneLine('a\uDC00b\u200Dc', 10), 'ab\u200Dc')
+})
+
+test('a full board with the longest archive open in the drawer still draws inside the catalogue’s limits', async () => {
+  const big = bigBoard(400)
+  const template = big.lanes[0]?.tasks[0]
+  assert.ok(template)
+  const rows: TaskRow[] = Array.from({ length: 5000 }, (_, i) => ({ ...template, id: `t${10_000 + i}`, archived: true, updatedAt: Date.now() - i }))
+  const view = await mountPanel(panel, {
+    manifest,
+    panelId: 'board',
+    results: {
+      'worker.read': (params: unknown) => {
+        const { method } = params as { method: string }
+        return { ok: true, result: method === 'board.archived' ? rows : big }
+      },
+    },
+  })
+  await view.settled()
+  openArchive()
+  await view.settled()
+  assert.equal(view.valueOf({ type: 'Drawer' }), true)
+  assert.deepEqual(view.errors, [])
+  const drawn = cost(view.tree())
+  assert.ok(drawn.nodes < 5000, `${drawn.nodes} nodes`)
+  assert.ok(drawn.bytes < 512 * 1024, `${drawn.bytes} bytes`)
+  assert.ok(view.find({ type: 'Text', text: `${5000 - ARCHIVED_SHOWN} older archived tasks are not shown.` }))
+  closeDrawer(null)
   await view.unmount()
 })
 
@@ -599,19 +787,20 @@ test('the feature list keeps drawing the feature that the board shows, even past
 
 test('a card moved into Done goes on top, and a drop in a cut lane lands beside the card it was dropped by', async () => {
   const { engine, owner, view, advance } = await open()
-  for (let i = 1; i <= 103; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
+  const count = LANE_SHOWN + 3
+  for (let i = 1; i <= count; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
   await engine.add(ROOT, { title: 'Finished', lane: 'in_progress' }, owner)
-  await engine.move(ROOT, 't104', 'done', 0, owner)
+  await engine.move(ROOT, `t${count + 1}`, 'done', 0, owner)
   await view.post('board.changed', {})
   await view.settled()
-  assert.equal(cardsIn(view, 'triage').length, 100)
-  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, 103)
+  assert.equal(cardsIn(view, 'triage').length, LANE_SHOWN)
+  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, count)
 
   // Below the last card drawn is just after it, not after the three that are not drawn.
-  await view.move({ label: 'T1' }, { index: 99 })
+  await view.move({ label: 'T1' }, { index: LANE_SHOWN - 1 })
   await view.settled()
-  assert.deepEqual(moveCalls(view)[0], { id: 't1', lane: 'triage', index: 99 })
-  assert.equal((await engine.list(ROOT))[99]?.title, 'T1')
+  assert.deepEqual(moveCalls(view)[0], { id: 't1', lane: 'triage', index: LANE_SHOWN - 1 })
+  assert.equal((await engine.list(ROOT))[LANE_SHOWN - 1]?.title, 'T1')
 
   advance(60_000)
   await view.move({ label: 'T2' }, { toLaneId: 'done', index: 1 })
@@ -644,6 +833,11 @@ test('every footer sentence fits a narrow lane, time first', () => {
   }
 })
 
+test('a Ready task whose start has come, a start now among them, waits for a free agent', () => {
+  const due: TaskRow = { ...rowOf('t5'), start: { kind: 'at', at: NOW } }
+  assert.deepEqual(footerOf(due, context)[1], { kind: 'text', text: 'Waits for a free agent' })
+})
+
 test('a Ready task whose chat is starting says so once, in words', () => {
   const starting: TaskRow = { ...rowOf('t4'), mockup: undefined, launch: { at: NOW, commandId: 'c1' } }
   assert.deepEqual(footerOf(starting, { ...context, working: new Set(['t4']) }).map((part) => part.kind), ['agent', 'text', 'since'])
@@ -652,7 +846,8 @@ test('a Ready task whose chat is starting says so once, in words', () => {
 
 test('a task added to a Triage that is cut is still drawn, and the cap holds', async () => {
   const { engine, owner, view } = await open()
-  for (let i = 1; i <= 103; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
+  const count = LANE_SHOWN + 3
+  for (let i = 1; i <= count; i += 1) await engine.add(ROOT, { title: `T${i}` }, owner)
   await view.post('board.changed', {})
   await view.settled()
   assert.ok(view.find({ type: 'Text', text: '3 more tasks are not shown.' }))
@@ -661,10 +856,10 @@ test('a task added to a Triage that is cut is still drawn, and the cap holds', a
   assert.equal(cardsIn(view, 'triage').at(-1), 'Added just now', 'the pending card is drawn at once')
   await view.settled()
   const drawn = cardsIn(view, 'triage')
-  assert.equal(drawn.length, 100)
+  assert.equal(drawn.length, LANE_SHOWN)
   assert.equal(drawn.at(-1), 'Added just now', 'the saved task is drawn too')
-  assert.equal(nodes(view.tree(), 'BoardCard').find((card) => card.props.title === 'Added just now')?.props.id, 't104')
-  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, 104)
+  assert.equal(nodes(view.tree(), 'BoardCard').find((card) => card.props.title === 'Added just now')?.props.id, `t${count + 1}`)
+  assert.equal(nodes(view.tree(), 'Lane')[0]?.props.count, count + 1)
   assert.ok(view.find({ type: 'Text', text: '4 more tasks are not shown.' }))
   await view.unmount()
 })

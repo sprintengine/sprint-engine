@@ -30,6 +30,7 @@ import {
   type StartRule,
   type Task,
   type TaskRow,
+  textMark,
   type Who,
 } from './model'
 import { type BoardStore, createBoardStore } from './store'
@@ -78,7 +79,14 @@ export type AddInput = {
   token?: string
 }
 
-export type EditInput = { title?: string; body?: string; feature?: string | null }
+/**
+ * A change to a task's title, body or feature. `titleWas` is the title that
+ * the owner started editing from, and `bodyMark` is the `textMark` of the
+ * body that they started from: a change to a field that changed since is
+ * refused, so that an edit never overwrites newer text that the owner has not
+ * seen.
+ */
+export type EditInput = { title?: string; body?: string; feature?: string | null; titleWas?: string; bodyMark?: string }
 
 export type TakeResult = { task: Task; already: boolean } | null
 
@@ -313,6 +321,13 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
+  // Refuses an action of the owner's that only makes sense while the task is
+  // in `lane` and not archived, when the task has changed since the owner saw it.
+  const stillIn = (task: Task, lane: Lane, done: string): void => {
+    if (task.archived) throw new OpError('conflict', `Task ${task.id} is archived now, so it was not ${done}.`)
+    if (task.lane !== lane) throw new OpError('conflict', `Task ${task.id} is in ${LANE_TITLES[task.lane]} now, so it was not ${done}.`)
+  }
+
   // A chat that the extension started is stopped once its task is taken away
   // from it, so that it does not go on working beside the next one.
   const stopHolderChat = (task: Task): void => {
@@ -464,6 +479,9 @@ export function createEngine(deps: EngineDeps) {
     async edit(root: string, id: string, input: EditInput, actor: Actor) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        const changed = (input.title !== undefined && input.titleWas !== undefined && task.title !== input.titleWas) ||
+          (input.body !== undefined && input.bodyMark !== undefined && textMark(task.body) !== input.bodyMark)
+        if (changed) throw new OpError('conflict', `Task ${id} changed since you started editing it, so your text was not saved.`)
         const before = structuredClone(task)
         if (input.title !== undefined) task.title = input.title
         if (input.body !== undefined) task.body = input.body
@@ -479,10 +497,15 @@ export function createEngine(deps: EngineDeps) {
      * The owner moves a task to a lane, at a place in it (0 is the top). The
      * owner's move is never refused, out of Done too. No agent tool moves a
      * task out of Done: for agents, a fix after Done is a new task.
+     *
+     * A move that only makes sense from one lane, such as Done for a task in
+     * review, names that lane in `from`, and is refused when the task has
+     * left it or was archived since the person saw it.
      */
-    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor) {
+    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor, from?: Lane) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        if (from !== undefined) stillIn(task, from, 'moved')
         if (actor.kind !== 'owner' && task.lane === 'done' && lane !== 'done') {
           throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         }
@@ -696,11 +719,14 @@ export function createEngine(deps: EngineDeps) {
     /**
      * The owner sends a task back from review with a note. A task that a chat
      * holds goes back to In progress, for that chat; one that nobody holds
-     * goes back to Ready.
+     * goes back to Ready. It is refused when the task left review, or was
+     * archived, after the owner read it, so that a late answer cannot reopen
+     * work that is done.
      */
     async sendBack(root: string, id: string, text: string) {
       return change(root, async (store, index, commits) => {
         const task = await loadTask(store, index, id)
+        stillIn(task, 'in_review', 'sent back')
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
         note(task, { kind: 'owner' }, text, true)
@@ -778,12 +804,18 @@ export function createEngine(deps: EngineDeps) {
     /**
      * Deletes an archived task for good: its record, then its row. The record
      * goes first, so that a failed second write leaves a row without a record,
-     * which the next read drops, and never a record that comes back.
+     * which the next read drops, and never a record that comes back. A task
+     * whose chat the board is still stopping is refused.
      */
     async deleteArchived(root: string, id: string): Promise<{ id: string }> {
       return change(root, async (store, index) => {
         const task = await loadTask(store, index, id)
         if (!task.archived) throw new OpError('not_allowed', `Task ${id} is not archived. Archive it first, then delete it for good.`)
+        // The board stops a chat from the task's record, so a record that
+        // still lists a chat to stop must stay until that chat has stopped.
+        if (task.stopping?.length) {
+          throw new OpError('conflict', 'The board is still stopping the chat that worked on this task, so it cannot be deleted yet. It is in the archive. Try again in a moment.')
+        }
         await store.deleteTask(id)
         index.rows = index.rows.filter((row) => row.id !== id)
         await store.writeIndex(index)

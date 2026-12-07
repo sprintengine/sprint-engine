@@ -308,8 +308,8 @@ export function rowOf(task: Task): TaskRow {
 
 /**
  * Text on one line, for a card or a row: runs of white space become one
- * space, and control characters are dropped, because one takes six bytes in
- * stored JSON. So are the bidi embeddings, overrides and isolates, the
+ * space, and control characters and lone halves of a surrogate pair are
+ * dropped, because JSON writes each of them six characters long. So are the bidi embeddings, overrides and isolates, the
  * zero-width space, the word joiner and the byte order mark, which let a
  * writer reverse or hide text. The zero-width joiner and non-joiner stay,
  * because Persian, Indic scripts and joined emoji need them. Text longer than `max`
@@ -321,7 +321,7 @@ export function oneLine(text: string, max: number): string {
   const flat = text
     .replace(/[\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/gu, '')
     .replace(/\s+/gu, ' ')
-    .replace(/\p{Cc}/gu, '')
+    .replace(/\p{Cc}|\p{Cs}/gu, '')
     .trim()
   if (flat.length <= max) return flat
   let cut = ''
@@ -330,6 +330,25 @@ export function oneLine(text: string, max: number): string {
     cut += point
   }
   return `${cut.trimEnd()}…`
+}
+
+/**
+ * A short mark of a text: its length and a 53-bit hash of it. The drawer
+ * sends the mark of the body that an edit started from, which stays small
+ * however long the body is, and the worker compares it with the body that it
+ * holds. It is not a secret, only a way to see that the text changed.
+ */
+export function textMark(text: string): string {
+  let h1 = 0xdeadbeef ^ text.length
+  let h2 = 0x41c6ce57 ^ text.length
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${text.length}-${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`
 }
 
 /** A pull request's address in one spelling, so a merge finds the task that linked it. */

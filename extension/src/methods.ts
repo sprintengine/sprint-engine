@@ -13,8 +13,20 @@ import type { Boards } from './boards'
 import type { Engine, FeatureView } from './engine'
 import { OpError } from './errors'
 import { boardKey, type Launcher, RESET_MARGIN_MS } from './launcher'
-import { type BoardSettings, type Feature, LANE_TITLES, LANES, type Lane, LIMITS, MAX_AGENTS_LIMIT, type StartRule, type Task, type TaskRow } from './model'
-import type { LimitSource } from './sources'
+import {
+  type BoardSettings,
+  type Feature,
+  LANE_TITLES,
+  LANES,
+  type Lane,
+  LIMITS,
+  MAX_AGENTS_LIMIT,
+  normaliseUrl,
+  type StartRule,
+  type Task,
+  type TaskRow,
+} from './model'
+import type { LimitSource, PullRequestSource } from './sources'
 import { StoreError } from './store'
 import * as read from './validate'
 
@@ -34,7 +46,25 @@ export type BoardView = {
   limitClis: string[]
 }
 
-export type StartInput = { kind: 'at'; at: number } | { kind: 'reset' } | null
+/**
+ * One task as the board's drawer shows it: the task in full, as `task.get`
+ * answers it, with what only the worker knows about it. The board's rows stay
+ * as small as they are, so the drawer reads its task when it opens.
+ */
+export type TaskDetail = {
+  task: Task
+  /** The task's pull requests that BuildDog last said were closed without a merge, as the task spells them. */
+  closed: string[]
+  /** The name of the chat that holds the task, when the board started that chat. */
+  chatName?: string
+}
+
+/**
+ * When a Ready task starts: as soon as an agent is free, at a moment, or when
+ * the plan limit of its agent resets. A start "now" is a start at the worker's
+ * own clock, so the panel's clock never decides it. Null clears the start.
+ */
+export type StartInput = { kind: 'now' } | { kind: 'at'; at: number } | { kind: 'reset' } | null
 
 type Ws = { workspaceId: string }
 type Op<P, R> = { access: 'operate'; params: Ws & P; result: R; errors: string }
@@ -43,13 +73,18 @@ type Rd<P, R> = { access: 'read'; params: Ws & P; result: R; errors: string }
 /** Every method a surface can call, with its params and its result. */
 export type SprintMethods = {
   'board.get': Rd<{ includeArchived?: boolean }, BoardView>
+  /** The rows of the archived tasks, the most recently changed first. */
+  'board.archived': Rd<object, TaskRow[]>
   'task.get': Rd<{ id: string }, Task>
+  'task.detail': Rd<{ id: string }, TaskDetail>
   /** `token` names the add, so the surface can match the saved task's row to the card it drew meanwhile. */
   'task.add': Op<{ title: string; body?: string; feature?: string; lane?: Lane; cli?: string; model?: string; token?: string }, Task>
-  'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null }, Task>
-  'task.move': Op<{ id: string; lane: Lane; index?: number }, Task>
+  /** `titleWas` is the title, and `bodyMark` the `textMark` of the body, that the owner started editing from; a field that changed since is not overwritten. */
+  'task.edit': Op<{ id: string; title?: string; body?: string; feature?: string | null; titleWas?: string; bodyMark?: string }, Task>
+  /** `from` is the lane that the owner saw the task in, for a move that only makes sense from there; the move is refused when the task has left it. */
+  'task.move': Op<{ id: string; lane: Lane; index?: number; from?: Lane }, Task>
   'task.archive': Op<{ id: string; archived: boolean }, Task>
-  /** Deletes an archived task for good. Only the owner's surfaces call methods. */
+  /** Deletes a task for good, archiving it first. Only the owner's surfaces call methods. */
   'task.delete': Op<{ id: string }, { id: string }>
   'task.note': Op<{ id: string; text: string }, Task>
   'task.link': Op<{ id: string; kind: string; url: string; title?: string }, Task>
@@ -63,11 +98,15 @@ export type SprintMethods = {
   'settings.set': Op<{ pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }, BoardSettings>
 }
 
+/** How long a delete waits for the board to stop the chat of the task that it deletes (ms). */
+const STOP_WAIT_MS = 5_000
+
 export type MethodDeps = {
   engine: Engine
   boards: Boards
   launcher: Launcher
   limits: LimitSource
+  pullRequests: PullRequestSource
   now: () => number
   emit: MainHost['emit']
 }
@@ -115,12 +154,13 @@ export function createMethods(deps: MethodDeps) {
   const readStart = (value: unknown): StartInput => {
     if (value === null) return null
     const input = read.fields(value, ['kind', 'at'])
+    if (input.kind === 'now') return { kind: 'now' }
     if (input.kind === 'reset') return { kind: 'reset' }
     if (input.kind === 'at') {
       if (typeof input.at !== 'number' || !Number.isFinite(input.at)) throw new read.InputError('"start.at" must be a time in milliseconds.')
       return { kind: 'at', at: Math.round(input.at) }
     }
-    throw new read.InputError('"start" must be null, { "kind": "at", "at": <time> } or { "kind": "reset" }.')
+    throw new read.InputError('"start" must be null, { "kind": "now" }, { "kind": "at", "at": <time> } or { "kind": "reset" }.')
   }
 
   const methods: { [M in keyof SprintMethods]: ModuleMethodRegistration<SprintMethods[M]> } = {
@@ -146,9 +186,22 @@ export function createMethods(deps: MethodDeps) {
       }
     }),
 
+    'board.archived': method<SprintMethods['board.archived']>('read', [], () => ({}), async (root) =>
+      (await engine.list(root, { includeArchived: true })).filter((row) => row.archived).sort((a, b) => b.updatedAt - a.updatedAt),
+    ),
+
     'task.get': method<SprintMethods['task.get']>('read', ['id'], (input) => ({ id: id(input) }), (root, params) =>
       engine.get(root, params.id),
     ),
+
+    'task.detail': method<SprintMethods['task.detail']>('read', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+      const task = await engine.get(root, params.id)
+      const closed = task.links
+        .filter((link) => link.kind === 'pull_request' && !task.merged?.includes(normaliseUrl(link.url)) && deps.pullRequests.closed(normaliseUrl(link.url)))
+        .map((link) => link.url)
+      const chatName = task.holder?.ownChat ? await launcher.chatName(task.holder.agentId) : undefined
+      return { task, closed, ...(chatName ? { chatName } : {}) }
+    }),
 
     'task.add': method<SprintMethods['task.add']>('operate', ['title', 'body', 'feature', 'lane', 'cli', 'model', 'token'], (input) => {
       const result: Omit<SprintMethods['task.add']['params'], 'workspaceId'> = {
@@ -176,7 +229,7 @@ export function createMethods(deps: MethodDeps) {
       return engine.add(root, input, { kind: 'owner' })
     }),
 
-    'task.edit': method<SprintMethods['task.edit']>('operate', ['id', 'title', 'body', 'feature'], (input) => {
+    'task.edit': method<SprintMethods['task.edit']>('operate', ['id', 'title', 'body', 'feature', 'titleWas', 'bodyMark'], (input) => {
       const result: Omit<SprintMethods['task.edit']['params'], 'workspaceId'> = { id: id(input) }
       const title = read.text(input, 'title', { max: LIMITS.title, oneLine: true })
       const body = read.text(input, 'body', { max: LIMITS.body })
@@ -185,6 +238,11 @@ export function createMethods(deps: MethodDeps) {
         result.title = title
       }
       if (body !== undefined) result.body = body
+      // The text as the task held it, unchanged: it is compared, never saved.
+      const titleWas = read.text(input, 'titleWas', { max: LIMITS.title })
+      const bodyMark = read.text(input, 'bodyMark', { max: 40 })
+      if (titleWas !== undefined) result.titleWas = titleWas
+      if (bodyMark !== undefined) result.bodyMark = bodyMark
       if (input.feature === null || input.feature === '') result.feature = null
       else {
         const feature = read.text(input, 'feature', { max: LIMITS.featureName, oneLine: true })
@@ -196,12 +254,13 @@ export function createMethods(deps: MethodDeps) {
       return engine.edit(root, taskId, input, { kind: 'owner' })
     }),
 
-    'task.move': method<SprintMethods['task.move']>('operate', ['id', 'lane', 'index'], (input) => {
+    'task.move': method<SprintMethods['task.move']>('operate', ['id', 'lane', 'index', 'from'], (input) => {
       const lane = read.lane(input, 'lane')
       if (!lane) throw new read.InputError('"lane" is required.')
       const index = read.integer(input, 'index', 0, 100_000)
-      return { id: id(input), lane, ...(index === undefined ? {} : { index }) }
-    }, (root, params) => engine.move(root, params.id, params.lane, params.index, { kind: 'owner' })),
+      const from = read.lane(input, 'from')
+      return { id: id(input), lane, ...(index === undefined ? {} : { index }), ...(from ? { from } : {}) }
+    }, (root, params) => engine.move(root, params.id, params.lane, params.index, { kind: 'owner' }, params.from)),
 
     'task.archive': method<SprintMethods['task.archive']>('operate', ['id', 'archived'], (input) => {
       const archived = read.bool(input, 'archived')
@@ -210,6 +269,21 @@ export function createMethods(deps: MethodDeps) {
     }, (root, params) => engine.archive(root, params.id, params.archived, { kind: 'owner' })),
 
     'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+      // A task that is not archived yet is archived first, which stops the
+      // chat that the board started for it. The delete waits a little for
+      // that stop, because the record is what names the chat to stop. A chat
+      // that the board is still starting for the task finds it archived when
+      // it is ready, and is stopped then, so the delete waits for that too.
+      let task = await engine.get(root, params.id)
+      if (!task.archived) task = await engine.archive(root, params.id, true, { kind: 'owner' })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))
+      await Promise.race([launcher.beforeTake(root, params.id), deadline])
+      if (task.stopping?.length) {
+        launcher.pump(root)
+        await Promise.race([launcher.settled(), deadline])
+      }
+      clearTimeout(timer)
       const deleted = await engine.deleteArchived(root, params.id)
       changed(root)
       return deleted
@@ -244,7 +318,12 @@ export function createMethods(deps: MethodDeps) {
       const model = task.model ?? settings.model
       // The board starts a task at its time only on a CLI whose limit it can check.
       if (!cli) throw new OpError('invalid', 'Choose a CLI for this task, or a default CLI for the board, before you give it a start.')
-      if (start.kind === 'at') return engine.setStart(root, params.id, { kind: 'at', at: start.at })
+      if (start.kind === 'now') return engine.setStart(root, params.id, { kind: 'at', at: deps.now() })
+      if (start.kind === 'at') {
+        // A minute's grace, because a moment is chosen on a whole minute.
+        if (start.at < deps.now() - 60_000) throw new OpError('invalid', 'Choose a moment that is not in the past.')
+        return engine.setStart(root, params.id, { kind: 'at', at: start.at })
+      }
       if (!deps.limits.current(cli, model).known) {
         throw new OpError('invalid', 'BuildDog does not report a plan limit for this task’s CLI, so it cannot wait for the limit to reset.')
       }

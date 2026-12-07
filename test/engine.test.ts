@@ -204,6 +204,23 @@ test('send back returns a held task to In progress with the owner’s note, and 
   assert.equal((await engine.sendBack(ROOT, 't2', 'Yes.')).lane, 'ready')
 })
 
+test('send back, and a move that names the lane it is made from, are refused once the task has left that lane or was archived', async () => {
+  const { engine } = setup()
+  await engine.add(ROOT, { title: 'A' }, { kind: 'owner' })
+  await engine.move(ROOT, 't1', 'in_review', 0, { kind: 'owner' })
+  await engine.move(ROOT, 't1', 'done', undefined, { kind: 'owner' })
+  await assert.rejects(engine.sendBack(ROOT, 't1', 'Late.'), { code: 'conflict', message: 'Task t1 is in Done now, so it was not sent back.' })
+  await assert.rejects(engine.move(ROOT, 't1', 'ready', undefined, { kind: 'owner' }, 'in_review'), { code: 'conflict', message: 'Task t1 is in Done now, so it was not moved.' })
+  await engine.add(ROOT, { title: 'B' }, { kind: 'owner' })
+  await engine.move(ROOT, 't2', 'in_review', 0, { kind: 'owner' })
+  await engine.archive(ROOT, 't2', true, { kind: 'owner' })
+  await assert.rejects(engine.sendBack(ROOT, 't2', 'Late.'), { code: 'conflict', message: 'Task t2 is archived now, so it was not sent back.' })
+  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get(ROOT, 't2')).lane, 'in_review')
+  // Without a lane to start from, the owner's move is never refused.
+  assert.equal((await engine.move(ROOT, 't1', 'ready', undefined, { kind: 'owner' })).lane, 'ready')
+})
+
 test('moving a task back to Ready or Triage lets go of its holder', async () => {
   const { engine } = setup()
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
