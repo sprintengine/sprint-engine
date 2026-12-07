@@ -12,7 +12,7 @@ import type { MainHost, ModuleMethodAnswer, ModuleMethodContract, ModuleMethodRe
 import type { Boards } from './boards'
 import type { Engine, FeatureView } from './engine'
 import { OpError } from './errors'
-import { boardKey, type Launcher } from './launcher'
+import { boardKey, type Launcher, RESET_MARGIN_MS } from './launcher'
 import { type BoardSettings, type Feature, LANE_TITLES, LANES, type Lane, LIMITS, MAX_AGENTS_LIMIT, type StartRule, type Task, type TaskRow } from './model'
 import type { LimitSource } from './sources'
 import { StoreError } from './store'
@@ -64,9 +64,6 @@ export type MethodDeps = {
   now: () => number
   emit: MainHost['emit']
 }
-
-/** The extra time after a limit's reset before a waiting task starts. */
-export const RESET_MARGIN_MS = 2 * 60_000
 
 export function createMethods(deps: MethodDeps) {
   const { engine, boards, launcher } = deps

@@ -55,6 +55,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     chats,
     schedules,
     pullRequests: sources.pullRequests,
+    limits: sources.limits,
     now,
     emit: (topic, payload) => studio.emit(topic, payload),
     log: (message) => console.warn(message),
@@ -81,6 +82,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const stops: Array<() => void> = []
   if (chats) stops.push(chats.watch(undefined, () => board.chatsChanged()))
   stops.push(sources.pullRequests.onMerged((merged) => board.merged(merged.url)))
+  stops.push(sources.limits.onChange(() => board.limitsChanged()))
   if (options.ticking !== false) {
     const timer = setInterval(() => board.tick(), TICK_MS)
     timer.unref?.()

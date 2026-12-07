@@ -20,9 +20,9 @@ import type {
 
 import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
-import type { BoardIndex, BoardSettings, Holder, Task, TaskRow } from './model'
+import type { BoardIndex, BoardSettings, Holder, LimitWait, Task, TaskRow } from './model'
 import { chatName, sendBackPrompt, takePrompt } from './prompt'
-import type { PullRequestSource } from './sources'
+import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
 /** The statuses of a chat that is doing work, and so takes one of the board's places. */
 const WORKING = new Set<ModuleConversationStatus | 'absent'>(['starting', 'active', 'awaiting_approval'])
@@ -33,6 +33,7 @@ export type LauncherDeps = {
   chats: ModuleConversationService | null
   schedules: ModuleScheduledAgentsService | null
   pullRequests: PullRequestSource
+  limits: LimitSource
   now: () => number
   emit: (topic: string, payload: unknown) => void
   log: (message: string) => void
@@ -47,6 +48,12 @@ type Job =
   | { kind: 'pump-all' }
   | { kind: 'schedule'; commit: Commit }
   | { kind: 'merged'; url: string }
+
+/**
+ * How long after a plan limit's reset a waiting task starts, so that it does
+ * not start on the minute the window turns over and meet the old limit.
+ */
+export const RESET_MARGIN_MS = 2 * 60_000
 
 /** A short, stable name for a board that surfaces and tags can carry. */
 export function boardKey(root: string): string {
@@ -171,15 +178,63 @@ export function createLauncher(deps: LauncherDeps) {
       .filter((row) => settings.pickUpReady || row.start !== undefined)
       .sort((a, b) => a.order - b.order)
 
+  // --- Plan limits ----------------------------------------------------------
+  //
+  // The board never starts a chat on a CLI and model whose limit is reached.
+  // The task stays in Ready with `limitWait` saying until when, and starts
+  // once the reset has passed by RESET_MARGIN_MS and the limit is lifted,
+  // still within the number of agents at once. The worker hears limit changes
+  // and checks every minute; because it runs in the background, it starts
+  // with the app and checks at once, so a reset that passed while the app was
+  // closed is caught at start-up. A one-time scheduled agent per waiting task
+  // was the other choice, but it would start its chat whether or not a place
+  // is free and whether or not the limit really lifted.
+
+  const limitOf = (cli: string | undefined, model: string | undefined): LimitState =>
+    cli ? deps.limits.current(cli, model) : UNKNOWN_LIMIT
+
+  const sameWait = (a: LimitWait | undefined, b: Omit<LimitWait, 'since'> | null): boolean =>
+    (a === undefined && b === null) ||
+    (a !== undefined && b !== null && a.cli === b.cli && a.model === b.model && a.until === b.until)
+
+  const waitFor = (cli: string, model: string | undefined, state: LimitState, now: number): LimitWait => ({
+    cli,
+    ...(model ? { model } : {}),
+    until: state.resetsAt,
+    since: now,
+  })
+
+  /** Records, on each task a chat is working on, whether that chat's limit is reached. */
+  const refreshWorkingHolds = async (root: string, index: BoardIndex, now: number): Promise<void> => {
+    for (const row of index.rows) {
+      if (row.lane !== 'in_progress' || !row.holder?.cliId) continue
+      const state = limitOf(row.holder.cliId, row.holder.model)
+      const wanted = state.known && state.limited ? waitFor(row.holder.cliId, row.holder.model, state, now) : null
+      if (sameWait(row.limitWait, wanted)) continue
+      await engine.setLimitWait(root, row.id, wanted)
+    }
+  }
+
   const pump = async (root: string): Promise<void> => {
     if (!chats) return
     const now = deps.now()
     const [settings, index] = await Promise.all([engine.settings(root), engine.readIndex(root)])
+    await refreshWorkingHolds(root, index, now)
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
     let running = await countRunning(index, now)
     for (const row of candidates) {
       if (running >= settings.maxAgents) break
+      // A task held by a limit waits for the reset and the margin after it.
+      if (row.limitWait?.until != null && now < row.limitWait.until + RESET_MARGIN_MS) continue
+      const cli = row.cli ?? settings.cli
+      const model = row.model ?? settings.model
+      const state = limitOf(cli, model)
+      if (cli && state.known && state.limited) {
+        const wait = waitFor(cli, model, state, now)
+        if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(root, row.id, wait)
+        continue
+      }
       if (await launch(root, row, settings, index.homeWorkspaceId)) running += 1
     }
   }
@@ -335,7 +390,12 @@ export function createLauncher(deps: LauncherDeps) {
       enqueue({ kind: 'pump-all' })
     },
 
-    /** The regular check: start times without a schedule, and tasks that may start now. */
+    /** A plan limit changed: tasks may start, or must wait. */
+    limitsChanged(): void {
+      enqueue({ kind: 'pump-all' })
+    },
+
+    /** The regular check: start times without a schedule, limit resets, and tasks that may start now. */
     tick(): void {
       enqueue({ kind: 'pump-all' })
     },
