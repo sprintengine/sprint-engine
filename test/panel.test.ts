@@ -384,3 +384,38 @@ test('a viewer’s view stays within 32 KiB with every field at its longest', as
   assert.ok(size() < 32 * 1024, `${size()} bytes with the archive`)
   assert.deepEqual(viewer.errors, [])
 })
+
+test('a stored task or feature that names no project is left out, said once, and the board still draws', async () => {
+  const first = await board()
+  await first.engine.add(ROOT, { title: 'Kept' }, first.owner)
+  await first.engine.add(ROOT, { title: 'Lost' }, first.owner)
+  await first.engine.addFeature(ROOT, 'Old feature', '')
+  await first.settled()
+  first.worker.launcher.stop()
+  const store = first.fake.services.storage
+  const global = Object.fromEntries(store.keys().map((key) => [key, structuredClone(store.peek(key))])) as Record<string, Record<string, unknown>>
+  // A record from before the board held every project names none.
+  delete global['task.t2']?.project
+  delete global['feature.f1']?.project
+  const index = global.index as { rows: Array<Record<string, unknown>>; features: Array<Record<string, unknown>> }
+  for (const row of index.rows) if (row.id === 't2') delete row.project
+  for (const feature of index.features) delete feature.project
+
+  const warned: string[] = []
+  const warn = console.warn
+  console.warn = (...args: unknown[]) => void warned.push(args.join(' '))
+  try {
+    const made = await setup({ storage: { global } })
+    const viewer = await openSurface(made.fake, { panelId: 'board', workspaceId: 'ws-app' })
+    await made.settled()
+    await viewer.settled()
+    assert.deepEqual(cardsIn(viewer, 'triage'), ['Kept'])
+    clean(viewer)
+    // A new task does not take the id of the one that was left out.
+    await made.engine.add(ROOT, { title: 'New' }, made.owner)
+    assert.deepEqual((await made.engine.list()).map((row) => row.id).sort(), ['t1', 't3'])
+    assert.equal(warned.filter((line) => line.includes('does not say which project')).length, 1)
+  } finally {
+    console.warn = warn
+  }
+})

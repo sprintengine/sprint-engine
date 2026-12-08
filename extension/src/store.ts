@@ -68,7 +68,22 @@ function fail(result: { ok: false; code: string; message: string }, what: string
   throw new StoreError(result.code, `The board could not ${what}: ${result.message}`)
 }
 
-export function createBoardStore(storage: ModuleStorageService): BoardStore {
+/** Whether a stored record names its project. A record from before the board was one for the server names none. */
+export const hasProject = (record: { project?: unknown }): boolean => typeof record.project === 'string' && record.project.length > 0
+
+export function createBoardStore(storage: ModuleStorageService, log: (message: string) => void = () => {}): BoardStore {
+  // A record without a project is left out of the board, and said once.
+  let toldUnplaced = false
+  const unplaced = (what: string): void => {
+    if (toldUnplaced) return
+    toldUnplaced = true
+    log(`Sprint Engine left ${what} out of the board, because it does not say which project it belongs to.`)
+  }
+  const placed = <T extends { id: string; project?: unknown }>(records: T[], what: string): T[] => {
+    const kept = records.filter(hasProject)
+    if (kept.length < records.length) unplaced(`${records.length - kept.length} ${what}`)
+    return kept
+  }
   const scope = {}
 
   const get = async (key: string): Promise<unknown> => {
@@ -126,14 +141,17 @@ export function createBoardStore(storage: ModuleStorageService): BoardStore {
     for (const key of taskKeys) {
       const task = values[key] as Task | undefined
       if (!task) continue
-      index.rows.push(rowOf(task))
+      // A task that is left out still keeps its id from being given again.
       index.nextTask = Math.max(index.nextTask, Number(task.id.slice(1)) + 1)
+      if (hasProject(task)) index.rows.push(rowOf(task))
+      else unplaced(`task ${task.id}`)
     }
     for (const key of featureKeys) {
       const feature = values[key] as Feature | undefined
       if (!feature) continue
-      index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
       index.nextFeature = Math.max(index.nextFeature, Number(feature.id.slice(1)) + 1)
+      if (hasProject(feature)) index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
+      else unplaced(`feature ${feature.id}`)
     }
     return index
   }
@@ -175,7 +193,9 @@ export function createBoardStore(storage: ModuleStorageService): BoardStore {
       const archived = (values[ARCHIVE_KEY] as { rows?: TaskRow[] } | undefined)?.rows ?? []
       remember(archived)
       const seen = new Set(value.rows.map((row) => row.id))
-      return { ...value, rows: [...value.rows, ...archived.filter((row) => !seen.has(row.id))] }
+      const rows = placed([...value.rows, ...archived.filter((row) => !seen.has(row.id))], 'tasks')
+      const features = placed(Array.isArray(value.features) ? value.features : [], 'features')
+      return { ...value, rows, features }
     },
     async writeIndex(index) {
       await writeBoth(index)
@@ -205,13 +225,21 @@ export function createBoardStore(storage: ModuleStorageService): BoardStore {
         if (key.startsWith('task.')) {
           const task = values[key] as Task | undefined
           if (!task) continue
-          index.rows.push(rowOf(task))
           index.nextTask = Math.max(index.nextTask, Number(task.id.slice(1)) + 1)
+          if (!hasProject(task)) {
+            unplaced(`task ${task.id}`)
+            continue
+          }
+          index.rows.push(rowOf(task))
         } else {
           const feature = values[key] as Feature | undefined
           if (!feature) continue
-          index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
           index.nextFeature = Math.max(index.nextFeature, Number(feature.id.slice(1)) + 1)
+          if (!hasProject(feature)) {
+            unplaced(`feature ${feature.id}`)
+            continue
+          }
+          index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
         }
         changed = true
       }

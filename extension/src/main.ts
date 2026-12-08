@@ -48,9 +48,9 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   // The board's panel draws every change; it is made once the launcher and the owner's operations are.
   let panel: BoardPanel | null = null
   const changed = (): void => panel?.changed()
-  const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
-  const projects = createProjects(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const log = (message: string): void => console.warn(message)
+  const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits), log })
+  const projects = createProjects(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const sources: Sources = createSources(studio, { now, log, ...(options.sources ? { supplied: options.sources } : {}) })
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 

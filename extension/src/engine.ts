@@ -103,6 +103,7 @@ export type EngineDeps = {
   now: () => number
   /** Hears every change, after the board's lock is released. */
   committed?: (commits: Commit[]) => void
+  log?: (message: string) => void
 }
 
 export function whoOf(actor: Actor): Who {
@@ -164,7 +165,7 @@ export type Engine = ReturnType<typeof createEngine>
 export function createEngine(deps: EngineDeps) {
   const keyed: KeyedLock = createKeyedLock()
   const lock = <T>(work: () => Promise<T>): Promise<T> => keyed(BOARD, work)
-  const store: BoardStore = createBoardStore(deps.storage)
+  const store: BoardStore = createBoardStore(deps.storage, deps.log)
 
   const report = (commits: Commit[]): void => {
     if (commits.length > 0) deps.committed?.(commits)
