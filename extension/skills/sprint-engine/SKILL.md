@@ -1,13 +1,18 @@
 ---
 name: sprint-engine
-description: Record your work on the project's Sprint Engine board with the sprint_* tools. Use it whenever you start, continue, pause or finish a piece of work in a project that has a board, and when you notice work worth doing later.
+description: Record your work on the Sprint Engine board with the sprint_* tools. Use it whenever you start, continue, pause or finish a piece of work in a project that has a board, and when you notice work worth doing later.
 ---
 
 # Recording your work on the board
 
-The project keeps a small task board with five lanes: Triage, Ready, In
-progress, In review and Done. The owner reads it to see what every agent is
-doing, so keep your own tasks on it up to date. The tools are cheap; use them.
+The owner keeps one small task board with five lanes: Triage, Ready, In
+progress, In review and Done. It holds the tasks of every project, and the
+owner reads it to see what every agent is doing, so keep your own tasks on it
+up to date. The tools are cheap; use them.
+
+The tools work on the project that your chat works in. `sprint_list` lists
+that project's tasks, `sprint_add` adds to it, and `sprint_take` without an id
+takes its next Ready task. You cannot take another project's task.
 
 ## When you start
 

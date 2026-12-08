@@ -61,11 +61,18 @@ BuildDog loads the files in `extension/` as they are; nothing is compiled.
 - The worker (`main`) runs in Node. BuildDog strips its types with Node's own
   transpiler, so write only erasable TypeScript (no `enum`, no `namespace`;
   `tsc` refuses them here), and import relative files without an extension.
-- A components panel (`"ui": "components"` on a panel) is the exception: its
-  entry default-exports a component, imports
-  `@builddog/extension-sdk/components` (which BuildDog provides), and
-  renders BuildDog's own controls from JSX that BuildDog compiles for that
-  module, with no HTML or CSS. Read the guide's `components` topic.
+- The board is a surface panel (`"ui": "surface"`, with no `entry`). The
+  worker owns it: `extension/src/panel.ts` builds its layout with the
+  builders of `@builddog/extension-sdk/surfaces` and hands it to
+  `registerPanels`. No code of the extension runs in a client. Use the
+  builders, not JSX, because BuildDog does not compile JSX in a worker that
+  loads from source. Read the guide's `components` topic, section "Surface
+  panels".
+- BuildDog ends a call when it answers, and refuses anything that work set
+  going by that call asks of it afterwards. Work that outlives a tool call, a
+  viewer's action or a panel's load runs as the worker's own work: it is
+  started from `activate`, or run in the panel's `AsyncResource`. The test
+  harness refuses late calls as BuildDog does, and `settled()` fails on one.
 - `tsc` is the only type check: run `npm run typecheck` (or `npm run check`).
 
 ## Tests
@@ -81,11 +88,14 @@ rather than in BuildDog. A test has no DOM: keep what a surface asks BuildDog fo
 and how it reads the answer, in functions a test can call, and look at the
 drawing in the shots `npm run dev` writes.
 
-A components panel is tested whole: `mountPanel` from
-`@builddog/extension-sdk/testing` boots it as BuildDog does, acts on it as
-the person would (`type`, `press`, `toggle`, …) and reads back what BuildDog
-would draw and store. Its `<entry>.check.ts` names the states `npm run check`
-renders it in (`defineCheck`).
+The board's panel is tested whole in `test/panel.test.ts`: `openSurface`
+from `@builddog/extension-sdk/testing` opens it in a headless viewer that
+runs BuildDog's own surface reader, as a client does. Open two viewers to see
+one's change reach the other, `hold()` and `release()` a viewer to stand in
+for a slow connection, and read `refusals`, `errors` and `warnings`. A viewer
+draws at most 5,000 components and counts the cards that its filter hides,
+and a condition that reads a path with no value draws nothing, so the model
+stores every value that a condition reads.
 
 ## Rules
 
