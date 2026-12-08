@@ -20,7 +20,8 @@ import {
 
 import { createEngine } from './engine'
 import { createLauncher, type Launcher } from './launcher'
-import { createMethods } from './methods'
+import { createOwner } from './owner'
+import { type BoardPanel, createBoardPanel } from './panel'
 import { createProjects } from './projects'
 import { createSources, type Sources } from './sources'
 import { createTools } from './tools'
@@ -44,6 +45,9 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const now = options.now ?? (() => Date.now())
   const storage = getModuleStorage(studio)
   let launcher: Launcher | null = null
+  // The board's panel draws every change; it is made once the launcher and the owner's operations are.
+  let panel: BoardPanel | null = null
+  const changed = (): void => panel?.changed()
   const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
   const projects = createProjects(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const log = (message: string): void => console.warn(message)
@@ -57,7 +61,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     pullRequests: sources.pullRequests,
     limits: sources.limits,
     now,
-    changed: () => studio.emit('board.changed', {}),
+    changed,
     log,
     supports: (capability) => studio.supports(capability),
     ...(options.sendWait !== undefined ? { sendWait: options.sendWait } : {}),
@@ -73,9 +77,11 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     }),
   )
 
-  studio.registerMethods(
-    createMethods({ engine, projects, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, emit: (topic, payload) => studio.emit(topic, payload) }),
-  )
+  const owner = createOwner({ engine, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, changed })
+  if (studio.supports('surface-panels')) {
+    panel = createBoardPanel({ engine, launcher: board, owner, projects, limits: sources.limits, now, log })
+    studio.registerPanels([panel.panel])
+  }
 
   // Everything below is the worker's own background work: the queue, the
   // listeners and the regular check all start here, in `activate`.
@@ -97,7 +103,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     board.stop()
   })
 
-  return { engine, projects, launcher: board }
+  return { engine, projects, launcher: board, owner, panel }
 }
 
 export function activate(studio: MainHost): void {

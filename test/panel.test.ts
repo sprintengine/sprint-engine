@@ -1,0 +1,284 @@
+// The board's panel, opened in the SDK's headless viewer as a BuildDog client
+// opens it: one board for the server, a filter for each viewer, moves drawn
+// at once and answered by the worker, and a task's detail in the viewer's view.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { type OpenedSurface, openSurface } from '@builddog/extension-sdk/testing'
+
+import { fittedModel, MODEL_CARDS, projectFilter } from '../extension/src/board'
+import { asChat, ROOT, setup } from './harness'
+
+const SITE = '/Users/dev/projects/site'
+
+async function board() {
+  const made = await setup({ workspaces: [{ id: 'ws-site', name: 'Site', folderPath: SITE, mode: 'standard' }] })
+  const open = (workspaceId: string | null = 'ws-app') => openSurface(made.fake, { panelId: 'board', workspaceId })
+  /** Waits for the worker to draw what changed, and for each viewer to take it. */
+  const drawn = async (...viewers: OpenedSurface[]) => {
+    await made.settled()
+    await made.worker.panel?.settled()
+    for (const viewer of viewers) await viewer.settled()
+  }
+  return { ...made, open, drawn }
+}
+
+/** The titles of the cards that a viewer draws in a lane. */
+function cardsIn(viewer: OpenedSurface, lane: string): string[] {
+  const titles: string[] = []
+  const visit = (node: unknown, inLane: boolean) => {
+    if (!node || typeof node !== 'object') return
+    const { type, props, children } = node as { type: string; props: Record<string, unknown>; children: unknown[] }
+    const here = type === 'Lane' ? props.id === lane : inLane
+    if (here && type === 'BoardCard') titles.push(String(props.title))
+    for (const child of children ?? []) visit(child, here)
+  }
+  visit(viewer.tree(), false)
+  return titles
+}
+
+function clean(...viewers: OpenedSurface[]) {
+  for (const viewer of viewers) {
+    assert.deepEqual(viewer.errors, [])
+    assert.deepEqual(viewer.warnings, [])
+  }
+}
+
+test('the board draws its lanes and cards without errors or warnings', async () => {
+  const { engine, owner, open, late } = await board()
+  await engine.add(ROOT, { title: 'Write the tests', body: 'All of them.' }, owner)
+  const viewer = await open()
+  assert.deepEqual(cardsIn(viewer, 'triage'), ['Write the tests'])
+  clean(viewer)
+  assert.deepEqual(late, [])
+})
+
+test('a move is drawn at once, applied by the worker, and shows for a second viewer', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.add(ROOT, { title: 'B' }, owner)
+  const one = await open()
+  const two = await open()
+  one.hold()
+  await one.move({ type: 'BoardCard', label: 'B' }, { toLaneId: 'ready', index: 0 })
+  // The viewer that moved the card draws it in its new lane before the worker answers.
+  assert.deepEqual(cardsIn(one, 'ready'), ['B'])
+  await one.release()
+  await drawn(one, two)
+  assert.deepEqual(one.refusals, [])
+  assert.equal((await engine.get('t2')).lane, 'ready')
+  assert.deepEqual(cardsIn(two, 'ready'), ['B'])
+  assert.deepEqual(cardsIn(two, 'triage'), ['A'])
+  assert.equal(two.read('/view/counts/ready'), 1)
+  assert.equal(two.read('/view/counts/triage'), 1)
+
+  // A move within a lane puts the card before the one that it was dropped in front of.
+  await engine.add(ROOT, { title: 'C' }, owner)
+  await drawn(one, two)
+  await two.move({ type: 'BoardCard', label: 'C' }, { toLaneId: 'triage', index: 0 })
+  await drawn(one, two)
+  assert.deepEqual(cardsIn(one, 'triage'), ['C', 'A'])
+  assert.deepEqual(
+    (await engine.list({ lane: 'triage' })).map((row) => row.title),
+    ['C', 'A'],
+  )
+  clean(one, two)
+})
+
+test('a move that the worker refuses goes back, with its sentence', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  const viewer = await open()
+  viewer.hold()
+  // The task moves on before the viewer has drawn it.
+  await engine.move('t1', 'in_progress', undefined, owner)
+  await viewer.move({ type: 'BoardCard', label: 'A' }, { toLaneId: 'ready', index: 0 })
+  assert.deepEqual(cardsIn(viewer, 'ready'), ['A'])
+  await viewer.release()
+  await drawn(viewer)
+  assert.deepEqual(
+    viewer.refusals.map((refusal) => refusal.sentence),
+    ['Task t1 is in In progress now, so it was not moved.'],
+  )
+  assert.deepEqual(cardsIn(viewer, 'ready'), [])
+  assert.deepEqual(cardsIn(viewer, 'in_progress'), ['A'])
+  assert.equal((await engine.get('t1')).lane, 'in_progress')
+})
+
+test('the filter starts on the viewer’s project, and one press shows every project', async () => {
+  const { engine, owner, open, drawn, worker } = await board()
+  await worker.projects.projectFor('ws-site')
+  await engine.add(ROOT, { title: 'App task' }, owner)
+  await engine.add(SITE, { title: 'Site task' }, owner)
+  const app = await open('ws-app')
+  assert.equal(app.read('/view/filter'), projectFilter(ROOT))
+  assert.deepEqual(cardsIn(app, 'triage'), ['App task'])
+  assert.equal(app.read('/view/counts/triage'), 1)
+
+  await app.press({ type: 'ListItem', label: 'Every project' })
+  await drawn(app)
+  assert.equal(app.read('/view/filter'), '*')
+  assert.deepEqual(cardsIn(app, 'triage'), ['App task', 'Site task'])
+  assert.equal(app.read('/view/counts/triage'), 2)
+
+  // A viewer from the other project starts on it, and choosing a project changes no other viewer.
+  const site = await open('ws-site')
+  assert.deepEqual(cardsIn(site, 'triage'), ['Site task'])
+  await site.press({ type: 'ListItem', label: 'app' })
+  await drawn(app, site)
+  assert.deepEqual(cardsIn(site, 'triage'), ['App task'])
+  assert.deepEqual(cardsIn(app, 'triage'), ['App task', 'Site task'])
+
+  // A viewer that is in no project shows them all.
+  const nowhere = await open(null)
+  assert.equal(nowhere.read('/view/filter'), '*')
+  assert.deepEqual(cardsIn(nowhere, 'triage'), ['App task', 'Site task'])
+
+  // While every project shows, a task is added to the viewer's own project; on a project, to that one.
+  await app.type({ label: 'Add a task' }, 'Added in the app', { submit: true })
+  await site.type({ label: 'Add a task' }, 'Added on the app filter', { submit: true })
+  await drawn(app, site, nowhere)
+  const projects = Object.fromEntries((await engine.list()).map((row) => [row.title, row.project]))
+  assert.equal(projects['Added in the app'], ROOT)
+  assert.equal(projects['Added on the app filter'], ROOT)
+  assert.equal(nowhere.read('/view/counts/triage'), 4)
+  // In no project, with every project shown, there is nowhere to add a task.
+  await nowhere.type({ label: 'Add a task' }, 'Lost', { submit: true })
+  await drawn(nowhere)
+  assert.match(nowhere.refusals.at(-1)?.sentence ?? '', /Choose a project on the board first/)
+  clean(app, site, nowhere)
+})
+
+test('an agent’s change through the tools reaches an open board', async () => {
+  const { fake, open, drawn } = await board()
+  const viewer = await open()
+  const agent = asChat({ workspaceId: 'ws-app', agentId: 'agent-a' })
+  await fake.tools.call('sprint_add', { title: 'From an agent' }, agent)
+  await drawn(viewer)
+  assert.deepEqual(cardsIn(viewer, 'triage'), ['From an agent'])
+  await fake.tools.call('sprint_note', { id: 't1', text: 'Halfway there.' }, agent)
+  await drawn(viewer)
+  assert.equal(viewer.find({ type: 'BoardCard', label: 'From an agent' })?.props.description, 'Halfway there.')
+  clean(viewer)
+})
+
+test('a task’s detail loads into the viewer’s own view, and stays out of the shared model', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A', body: '# Plan\n\nDo it well.' }, owner)
+  await engine.link('t1', { kind: 'pull_request', url: 'https://github.com/team/app/pull/12', title: 'Fix the form' }, owner)
+  const one = await open()
+  const two = await open()
+  await one.press({ type: 'BoardCard', label: 'A' })
+  await drawn(one, two)
+  assert.equal(one.read('/view/drawer'), true)
+  assert.equal(one.read('/view/task/title'), 'A')
+  assert.match(String(one.read('/view/task/body')), /Do it well/)
+  assert.ok(one.find({ type: 'Link', text: '#12 Fix the form' }))
+  assert.equal(two.read('/view/task'), undefined)
+  assert.ok(!JSON.stringify(one.read('/lanes')).includes('Do it well'))
+
+  // A note written in the drawer reaches the task, and another viewer with it open sees it.
+  await two.press({ type: 'BoardCard', label: 'A' })
+  await one.type({ label: 'A note' }, 'Keep it short.')
+  await one.press({ type: 'Button', text: 'Add the note' })
+  await drawn(one, two)
+  assert.equal((await engine.get('t1')).log.at(-1)?.text, 'Keep it short.')
+  assert.ok((two.read('/view/task/notes') as Array<{ text: string }>).some((note) => note.text === 'Keep it short.'))
+  assert.equal(one.read('/view/note'), undefined)
+
+  // Editing starts from the task's own text and saves what the person changed.
+  await one.press({ type: 'Button', text: 'Edit' })
+  await drawn(one)
+  assert.deepEqual(one.read('/view/edit'), { title: 'A', body: '# Plan\n\nDo it well.' })
+  await one.type({ label: 'Title' }, 'A, renamed', { replace: true })
+  await one.press({ type: 'Button', text: 'Save' })
+  await drawn(one, two)
+  assert.equal((await engine.get('t1')).title, 'A, renamed')
+  assert.equal(two.read('/view/task/title'), 'A, renamed')
+  assert.deepEqual(cardsIn(two, 'triage'), ['A, renamed'])
+  clean(one, two)
+})
+
+test('a task in review is answered from its drawer, and a task is deleted from its card', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.add(ROOT, { title: 'B' }, owner)
+  await engine.move('t1', 'in_review', undefined, owner)
+  const viewer = await open()
+  await viewer.press({ type: 'BoardCard', label: 'A' })
+  await drawn(viewer)
+  await viewer.press({ type: 'Button', text: 'Done' })
+  await drawn(viewer)
+  assert.equal((await engine.get('t1')).lane, 'done')
+  assert.deepEqual(cardsIn(viewer, 'done'), ['A'])
+
+  await viewer.choose({ type: 'BoardCard', label: 'B' }, 'Delete…')
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/confirm'), true)
+  await viewer.confirm({ role: 'dialog', label: 'Delete this task?' })
+  await drawn(viewer)
+  assert.deepEqual((await engine.list({ includeArchived: true })).map((row) => row.id), ['t1'])
+  assert.deepEqual(cardsIn(viewer, 'triage'), [])
+  clean(viewer)
+})
+
+test('with very many tasks, each lane draws its first cards and states its real count', async () => {
+  const { engine, owner, open, worker } = await board()
+  for (let i = 1; i <= 400; i += 1) await engine.add(ROOT, { title: `Task ${i} ${'x'.repeat(100)}`, lane: i % 2 ? 'ready' : 'triage' }, owner)
+  const viewer = await open()
+  assert.equal(viewer.read('/view/counts/ready'), 200)
+  assert.equal(cardsIn(viewer, 'ready').length, 50)
+  assert.ok(cardsIn(viewer, 'ready')[0]?.startsWith('Task 1 '))
+  const model = worker.panel?.panel.model('ws-app').read()
+  assert.ok(Buffer.byteLength(JSON.stringify(model)) < 448 * 1024)
+  clean(viewer)
+})
+
+test('the shared model holds at most 300 cards, whatever filters its viewers use', () => {
+  const lanes = ['triage', 'ready', 'in_progress', 'in_review'] as const
+  const rows = [ROOT, SITE].flatMap((project, p) =>
+    Array.from({ length: 400 }, (_, i) => ({
+      id: `t${p * 1000 + i + 1}`,
+      project,
+      title: `Task ${i}`,
+      lane: lanes[i % 4] as (typeof lanes)[number],
+      order: i,
+      archived: false,
+      pullRequests: [],
+      updatedAt: 0,
+    })),
+  )
+  const state = { rows, features: [], projects: [ROOT, SITE], settings: { pickUpReady: false, maxAgents: 3 }, working: new Set<string>(), now: 0 }
+  const model = fittedModel(state, ['*', projectFilter(ROOT), projectFilter(SITE)])
+  const cards = Object.values(model.lanes).reduce((total, lane) => total + lane.length, 0)
+  assert.ok(cards <= MODEL_CARDS, `${cards} cards`)
+  // Every filter still draws the first cards of each lane.
+  for (const filter of ['*', projectFilter(ROOT), projectFilter(SITE)]) assert.ok(model.lanes.ready.filter((card) => card.in.includes(filter)).length >= 20)
+})
+
+test('the archive lists what a card archived, and a task is restored from it; a start is chosen in the drawer', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
+  const viewer = await open()
+  await viewer.choose({ type: 'BoardCard', label: 'A' }, 'Archive')
+  await drawn(viewer)
+  assert.deepEqual(cardsIn(viewer, 'triage'), [])
+  await viewer.press({ type: 'IconButton', label: 'Archived tasks' })
+  await drawn(viewer)
+  await viewer.press({ type: 'ListItem', label: 'A' })
+  await drawn(viewer)
+  await viewer.press({ type: 'Button', text: 'Restore' })
+  await drawn(viewer)
+  assert.deepEqual(cardsIn(viewer, 'triage'), ['A'])
+
+  await viewer.press({ type: 'BoardCard', label: 'B' })
+  await drawn(viewer)
+  await viewer.select({ type: 'Select', label: 'When it starts' }, 'at')
+  await drawn(viewer)
+  const start = (await engine.get('t2')).start
+  assert.equal(start?.kind, 'at')
+  assert.equal(viewer.read('/view/task/start'), 'at')
+  clean(viewer)
+})

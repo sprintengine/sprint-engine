@@ -7,10 +7,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { RESET_MARGIN_MS } from '../extension/src/launcher'
-import type { BoardView } from '../extension/src/methods'
 import { asChat, ROOT, setup } from './harness'
 
-const ws = { workspaceId: 'ws-app' }
 const HOUR = 3_600_000
 
 test('a task whose CLI is at its limit waits in Ready, says until when, and starts after the reset', async () => {
@@ -70,14 +68,14 @@ test('a limit on one model holds only the tasks on that model', async () => {
 })
 
 test('a task set to start when the limit resets does not start before it, even with the limit not reached', async () => {
-  const { fake, engine, settled, chats, limits, now, advance, worker } = await setup()
-  await fake.methods.operate('settings.set', { ...ws, pickUpReady: true, cli: 'claude-code' })
+  const { fake, engine, settled, chats, limits, now, advance, worker, run } = await setup()
+  await run('settings.set', { pickUpReady: true, cli: 'claude-code' })
   const resetsAt = now() + 3 * HOUR
   limits.set('claude-code', { limited: false, resetsAt })
-  await fake.methods.operate('task.add', { ...ws, title: 'A' })
-  const answer = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  await run('task.add', { title: 'A' })
+  const answer = await run('task.set-start', { id: 't1', start: { kind: 'reset' } })
   assert.ok(answer.ok, JSON.stringify(answer))
-  await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'ready' })
+  await run('task.move', { id: 't1', lane: 'ready' })
   await settled()
   assert.equal(chats().length, 0)
   const task = await engine.get('t1')
@@ -98,20 +96,16 @@ test('a task set to start when the limit resets does not start before it, even w
 })
 
 test('"when the limit resets" is offered only for CLIs whose limit the app reports', async () => {
-  const { fake, limits } = await setup({ limitClis: ['claude-code', 'codex'] })
-  const board = await fake.methods.read('board.get', ws)
-  assert.ok(board.ok)
-  assert.deepEqual((board.result as BoardView).limitClis, ['claude-code', 'codex'])
-
-  await fake.methods.operate('task.add', { ...ws, title: 'A', cli: 'cursor' })
-  const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  const { limits, run } = await setup({ limitClis: ['claude-code', 'codex'] })
+  await run('task.add', { title: 'A', cli: 'cursor' })
+  const refused = await run('task.set-start', { id: 't1', start: { kind: 'reset' } })
   assert.equal(!refused.ok && refused.code, 'invalid')
   assert.match(!refused.ok ? refused.message : '', /does not report a plan limit/)
 
   // A known CLI whose reset time the app does not know yet is refused too.
-  await fake.methods.operate('task.add', { ...ws, title: 'B', cli: 'codex' })
+  await run('task.add', { title: 'B', cli: 'codex' })
   limits.set('codex', { limited: false, resetsAt: null })
-  const unknown = await fake.methods.operate('task.set-start', { ...ws, id: 't2', start: { kind: 'reset' } })
+  const unknown = await run('task.set-start', { id: 't2', start: { kind: 'reset' } })
   assert.match(!unknown.ok ? unknown.message : '', /does not know yet when/)
 })
 
@@ -185,8 +179,8 @@ test('a reset time that passes lifts the limit by the clock, with no new reading
 })
 
 test('a start that waits for the limit to reset waits for the soonest reset of the plan’s own windows', async () => {
-  const { fake, engine, now } = await setup()
-  await fake.methods.operate('settings.set', { ...ws, cli: 'claude-code' })
+  const { fake, engine, now, run } = await setup()
+  await run('settings.set', { cli: 'claude-code' })
   const session = now() + 2 * HOUR
   fake.services.usageLimits.set({
     cli: 'claude-code',
@@ -197,8 +191,8 @@ test('a start that waits for the limit to reset waits for the soonest reset of t
       { id: 'seven_day_opus', status: 'allowed', resetsAt: now() + HOUR, scope: 'model', model: 'opus' },
     ],
   })
-  await fake.methods.operate('task.add', { ...ws, title: 'A' })
-  const answer = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  await run('task.add', { title: 'A' })
+  const answer = await run('task.set-start', { id: 't1', start: { kind: 'reset' } })
   assert.ok(answer.ok, JSON.stringify(answer))
   assert.deepEqual((await engine.get('t1')).start, { kind: 'reset', after: session + RESET_MARGIN_MS })
 })
@@ -228,11 +222,11 @@ test('the board starts nothing until the app has answered its first reading of t
 })
 
 test('without limits:read, nothing waits, and a start at the reset is refused with a sentence', async () => {
-  const { fake, engine, owner, settled, chats } = await setup({ withhold: ['limits:read'] })
+  const { fake, engine, owner, settled, chats, run } = await setup({ withhold: ['limits:read'] })
   await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   fake.services.usageLimits.limit('claude-code', Date.UTC(2026, 11, 7, 12, 0))
-  await fake.methods.operate('task.add', { ...ws, title: 'A' })
-  const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
+  await run('task.add', { title: 'A' })
+  const refused = await run('task.set-start', { id: 't1', start: { kind: 'reset' } })
   assert.match(!refused.ok ? refused.message : '', /does not report a plan limit/)
   await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
   await settled()

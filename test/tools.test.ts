@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import type { McpConnectionMetadata, McpToolResult } from '@builddog/extension-sdk'
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
-import { activate } from '../extension/src/main'
+import { createWorker } from '../extension/src/main'
+import type { OwnerOperation } from '../extension/src/owner'
 import { TOOL_SPECS } from '../extension/src/tools'
 import { manifest } from './manifest'
 
@@ -29,10 +30,12 @@ const chat = (agentId: string, workspaceId = 'ws-app', cliId = 'claude-code'): M
 
 function setup(workspaces = WORKSPACES) {
   const fake = createFakeMainHost({ manifest, workspaces })
-  activate(fake.host)
+  const worker = createWorker(fake.host)
   const call = (name: string, args: Record<string, unknown>, metadata: McpConnectionMetadata = chat('agent-a')) =>
     fake.tools.call(name, args, metadata)
-  return { fake, call }
+  /** Runs an owner's operation, as the board's panel does for a viewer in the first project. */
+  const run = (name: OwnerOperation, params: Record<string, unknown>) => worker.owner.run(name, params, { project: ROOT })
+  return { fake, call, run }
 }
 
 const textOf = (result: McpToolResult): string =>
@@ -223,11 +226,11 @@ test('a pull request link is an https address of at most 300 characters', async 
 })
 
 test('agents cannot link the app’s own addresses, and the owner can', async () => {
-  const { call, fake } = setup()
+  const { call, run } = setup()
   await call('sprint_add', { title: 'A', lane: 'in_progress' })
   refused(await call('sprint_link', { id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-b' }), /must be an http or https address/)
   refused(await call('sprint_add', { title: 'B', links: [{ kind: 'other', url: 'builddog://settings' }] }), /must be an http or https address/)
-  const owner = await fake.methods.operate('task.link', { workspaceId: 'ws-app', id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-a' })
+  const owner = await run('task.link', { id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-a' })
   assert.ok(owner.ok)
 })
 

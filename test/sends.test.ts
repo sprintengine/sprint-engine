@@ -80,10 +80,10 @@ test('telling a chat that a task was taken away does not hold up the queue', asy
 })
 
 test('sending a task back answers the owner without waiting for the chat’s turn to end', async () => {
-  const { fake, ref, heldSends, releaseSends, settled } = await held()
+  const { fake, ref, heldSends, releaseSends, settled, run } = await held()
   const asked = await fake.tools.call('sprint_review', { id: 't1', request: 'Which colour?' }, asChat(ref))
   assert.notEqual(asked.isError, true)
-  const answer = await within(1000, fake.methods.operate('task.send-back', { workspaceId: 'ws-app', id: 't1', note: 'Blue.' }), 'the send back')
+  const answer = await within(1000, run('task.send-back', { id: 't1', note: 'Blue.' }), 'the send back')
   assert.ok(answer.ok, JSON.stringify(answer))
   assert.equal((answer.result as { delivered: boolean }).delivered, true)
   assert.equal(heldSends(), 1)
@@ -107,7 +107,7 @@ test('a send back that the chat refuses at once still says so', async () => {
   assert.ok(record)
   const ref = { workspaceId: record.summary.workspaceId, agentId: record.summary.agentId }
   await board.fake.tools.call('sprint_review', { id: 't1', request: 'Which colour?' }, asChat(ref))
-  const answer = await board.fake.methods.operate('task.send-back', { workspaceId: 'ws-app', id: 't1', note: 'Blue.' })
+  const answer = await board.run('task.send-back', { id: 't1', note: 'Blue.' })
   assert.ok(answer.ok, JSON.stringify(answer))
   const result = answer.result as { delivered: boolean; reason?: string }
   assert.equal(result.delivered, false)

@@ -1,15 +1,10 @@
-// What the board draws, worked out from the worker's board and the moves and
-// adds that the panel has sent but the worker has not confirmed yet. Nothing
-// here touches BuildDog or the components runtime, so the tests call it
-// directly.
+// What a card on the board shows, worked out from a task's row. Nothing here
+// touches BuildDog, so the tests call it directly.
 
-import type { IconName } from '@builddog/extension-sdk/components'
-
-import type { BoardView } from './methods'
-import { type Lane, oneLine, type TaskRow } from './model'
+import { type BoardSettings, type Lane, oneLine, type TaskRow } from './model'
 
 /** How each lane looks: its lifecycle glyph, and what it says when it is empty. */
-export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
+export const LANE_LOOK: Record<Lane, { icon: string; emptyText: string }> = {
   triage: { icon: 'lifecycle-idea', emptyText: 'Nothing is waiting to be sorted.' },
   ready: { icon: 'lifecycle-ready', emptyText: 'Nothing is ready to start.' },
   in_progress: { icon: 'lifecycle-in-progress', emptyText: 'No agent is working.' },
@@ -19,97 +14,23 @@ export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
 
 // --- How many cards a lane draws ---------------------------------------------
 //
-// BuildDog refuses a render of more than 5,000 nodes or 512 KiB, and then
-// keeps the panel's last good render without a word. The board and the task's
-// drawer are one render. A card with all of its marks, a long title, a long
-// note and its context menu costs about 16 nodes and 1.6 KiB, and the largest
-// drawer about 110 KiB, so the board draws about two hundred cards: the newest
-// ones in Done, and the first ones in every other lane, with the lane's real
-// count and a sentence in its foot for the rest.
+// A viewer draws at most 5,000 components, and the shared model may hold
+// 448 KiB, so a lane draws its first cards and states its real count. The
+// shared model holds the cards of each filter that a viewer uses, so board.ts
+// halves these when several filters together would hold too many.
 
 /** The cards that Done draws: the tasks that entered it last. */
 export const DONE_SHOWN = 20
 /** The cards that every other lane draws, in the owner's order. */
 export const LANE_SHOWN = 50
 
-/**
- * What a lane draws of its tasks, and how many it leaves out. A lane that is
- * cut still draws the cards that `kept` names, such as the tasks this panel
- * just added, which go to the end of Triage: it draws that many fewer of the
- * others, in the owner's order, so the cap holds.
- */
-export function cardsToDraw(lane: Lane, rows: readonly TaskRow[], kept: (row: TaskRow) => boolean = () => false): { rows: TaskRow[]; hidden: number } {
-  if (lane === 'done') {
-    const newest = [...rows].sort((a, b) => (b.laneSince ?? 0) - (a.laneSince ?? 0))
-    return { rows: newest.slice(0, DONE_SHOWN), hidden: Math.max(0, rows.length - DONE_SHOWN) }
-  }
-  if (rows.length <= LANE_SHOWN) return { rows: [...rows], hidden: 0 }
-  const keep = new Set(rows.filter(kept).slice(0, LANE_SHOWN))
-  let room = LANE_SHOWN - keep.size
-  const drawn = rows.filter((row) => {
-    if (keep.has(row)) return true
-    if (room <= 0) return false
-    room -= 1
-    return true
-  })
-  return { rows: drawn, hidden: rows.length - drawn.length }
-}
-
-/** The sentence in a lane's foot for the tasks that it does not draw. */
-export function hiddenWords(lane: Lane, hidden: number): string {
-  const one = hidden === 1
-  const which = lane === 'done' ? 'older' : 'more'
-  return `${hidden} ${which} ${one ? 'task is' : 'tasks are'} not shown.`
-}
-
-// --- How many archived tasks the drawer lists ----------------------------------
-//
-// The archive can hold as many tasks as the board's index, and its list is
-// drawn in the drawer over the board, in place of a task's detail. A row
-// with its context menu costs about five nodes and 700 bytes, so the list
-// draws the most recently changed ones, with a sentence for the rest.
-
-/** The archived tasks that the drawer lists. */
+/** The archived tasks that the archive's list draws, the most recently changed first. */
 export const ARCHIVED_SHOWN = 100
 
 /** The sentence under the archive's list for the tasks that it does not draw. */
 export function hiddenArchivedWords(hidden: number): string {
   return `${hidden} older archived ${hidden === 1 ? 'task is' : 'tasks are'} not shown.`
 }
-
-// --- How many features the list draws ----------------------------------------
-//
-// A feature's row costs about three nodes and, with the longest name in
-// characters that JSON doubles, about 500 bytes. The board can hold any
-// number of features, so the list beside it draws only so many, with a
-// sentence under it for the rest, and a row's name is cut short. The full
-// name stays in the feature.
-
-/** The features that the list draws after Everything, in the order they were added. */
-export const FEATURES_SHOWN = 40
-/** The characters of a feature's name that its row draws. */
-export const FEATURE_NAME_MAX = 60
-
-/**
- * What the feature list draws of the features, and how many it leaves out.
- * The feature that the board shows is always drawn, in the last place when it
- * would fall past the cap, so that the person can see what the board shows.
- */
-export function featuresToDraw<T extends { id: string }>(features: readonly T[], shown: string | null): { features: T[]; hidden: number } {
-  if (features.length <= FEATURES_SHOWN) return { features: [...features], hidden: 0 }
-  let drawn = features.slice(0, FEATURES_SHOWN)
-  const current = shown === null ? undefined : features.find((feature) => feature.id === shown)
-  if (current && !drawn.includes(current)) drawn = [...features.slice(0, FEATURES_SHOWN - 1), current]
-  return { features: drawn, hidden: features.length - drawn.length }
-}
-
-/** The sentence under the feature list for the features that it does not draw. */
-export function hiddenFeatureWords(hidden: number): string {
-  return `${hidden} more ${hidden === 1 ? 'feature is' : 'features are'} not shown.`
-}
-
-/** A feature's name as its row draws it: on one line, cleared of control characters and cut short. */
-export const featureRowName = (name: string, id: string): string => oneLine(name, FEATURE_NAME_MAX) || id
 
 /** What a feature's progress counts: done, in review, in progress, and the rest. */
 export type Progress = { done: number; inReview: number; inProgress: number; remaining: number; total: number }
@@ -135,7 +56,7 @@ export type FooterPart =
   | { kind: 'since'; at: number; format: 'duration' | 'short' }
 
 export type CardContext = {
-  settings: BoardView['settings']
+  settings: BoardSettings
   working: ReadonlySet<string>
   featureNames: ReadonlyMap<string, string>
   /** True while the board shows every feature, so that a Triage card names its own. */
@@ -144,9 +65,9 @@ export type CardContext = {
   locale: string
 }
 
-// What a card may carry. BuildDog refuses a render over 512 KiB, and the
-// board draws a few hundred cards, so every piece of text that reaches a card
-// is cut to a short length when the card is drawn. A card clamps its title
+// What a card may carry. The shared model holds a few hundred cards within
+// 448 KiB, so every piece of text that reaches a card is cut to a short
+// length. A card clamps its title
 // and its description to two lines each, so little that could be read is
 // lost, and the full text stays in the task.
 
@@ -181,7 +102,7 @@ export function pullRequestNumber(url: string): number | null {
 }
 
 /** The CLI and model that work a task: the holder's, else the task's own, else the board's once the task is Ready or later. */
-function agentOf(row: TaskRow, settings: BoardView['settings']): { cli: string; model?: string } | null {
+function agentOf(row: TaskRow, settings: BoardSettings): { cli: string; model?: string } | null {
   if (row.lane === 'done') return null
   if (row.holder?.cliId) return { cli: row.holder.cliId, ...(row.holder.model ? { model: row.holder.model } : {}) }
   if (row.cli) return { cli: row.cli, ...(row.model ? { model: row.model } : {}) }

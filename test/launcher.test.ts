@@ -410,9 +410,3 @@ test('sending back to a chat the board did not start logs the note for the agent
   const got = await fake.tools.call('sprint_get', { id: 't1' }, asChat({ workspaceId: 'ws-app', agentId: 'person-chat' }))
   assert.match(textOf(got), /the owner: Not yet: add a test first\./)
 })
-
-test('every change tells open surfaces to read the board again', async () => {
-  const { engine, owner, fake } = await setup()
-  await engine.add(ROOT, { title: 'A' }, owner)
-  assert.ok(fake.emitted.some((event) => event.topic === 'board.changed'))
-})
