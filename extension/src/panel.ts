@@ -121,6 +121,8 @@ function card(): SurfaceNode {
       Icon({ name: 'lifecycle-in-progress', tone: 'accent', label: 'An agent is working on it now', visible: bind('working') }),
       Icon({ name: bind('pullRequest/icon'), label: bind('pullRequest/label'), visible: bind('hasPullRequest') }),
       Text({ text: bind('text'), visible: bind('hasText') }),
+      // While every project is shown, a card says which one it belongs to. Only then does the model hold the name.
+      Text({ text: bind('project'), muted: true, visible: equals(bind('/view/filter'), EVERY) }),
       Icon({ name: 'mockup', label: 'It links to a mock-up', visible: bind('mockup') }),
       RelativeTime({ at: bind('since'), format: bind('sinceFormat'), muted: true, visible: bind('hasSince') }),
       Menu({
@@ -244,6 +246,7 @@ const taskPane = Stack({
   gap: 'md',
   visible: equals(bind('/view/mode'), 'task'),
   children: [
+    Text({ text: task('project'), muted: true }),
     Text({ text: task('review'), weight: 'medium', visible: task('hasReview') }),
     Stack({
       gap: 'sm',

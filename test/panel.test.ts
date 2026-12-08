@@ -164,6 +164,27 @@ test('the filter starts on the viewer’s project, and one press shows every pro
   clean(app, site, nowhere)
 })
 
+test('while every project is shown, a card names its project, and the drawer always does', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'App card' }, owner)
+  await engine.add(SITE, { title: 'Site card' }, owner)
+  const viewer = await open()
+  const texts = (label: string) => JSON.stringify(viewer.find({ type: 'BoardCard', label }))
+  assert.doesNotMatch(texts('App card'), /"app"/)
+  await viewer.press({ type: 'ListItem', label: 'Every project' })
+  await drawn(viewer)
+  assert.match(texts('App card'), /"app"/)
+  assert.match(texts('Site card'), /"site"/)
+  await viewer.press({ type: 'ListItem', label: 'app' })
+  await drawn(viewer)
+  assert.doesNotMatch(texts('App card'), /"app"/)
+  await viewer.press({ type: 'BoardCard', label: 'App card' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/task/project'), 'app')
+  assert.ok(viewer.find({ type: 'Text', text: 'app' }))
+  clean(viewer)
+})
+
 test('an agent’s change through the tools reaches an open board', async () => {
   const { fake, open, drawn } = await board()
   const viewer = await open()

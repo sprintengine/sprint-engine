@@ -63,6 +63,8 @@ export type CardModel = {
   pullRequest?: { icon: string; label: string }
   hasText: boolean
   text?: string
+  /** The project's name, which a card shows while every project is shown. */
+  project?: string
   mockup: boolean
   hasSince: boolean
   since?: number
@@ -153,19 +155,25 @@ function filterRow(key: string, project: string, name: string, rows: readonly Ta
   }
 }
 
-/** The projects as the filter lists them, by name, each followed by its features. Two folders of one name are told apart by their parent. */
+/** Each project's name on the board: its folder's name, and its parent's too when two folders share a name. */
+export function projectNames(state: Pick<BoardState, 'rows' | 'projects'>): Map<string, string> {
+  const all = [...new Set([...state.projects, ...state.rows.map((row) => row.project)])]
+  const counts = new Map<string, number>()
+  for (const project of all) counts.set(folderName(project), (counts.get(folderName(project)) ?? 0) + 1)
+  return new Map(
+    all.map((project) => {
+      const name = folderName(project)
+      if ((counts.get(name) ?? 0) < 2) return [project, oneLine(name, 80)]
+      return [project, oneLine(`${name} (${folderName(project.slice(0, project.length - name.length))})`, 80)]
+    }),
+  )
+}
+
+/** The projects as the filter lists them, by name, each followed by its features. */
 export function filterRows(state: Pick<BoardState, 'rows' | 'features' | 'projects'>): FilterListRow[] {
   const live = state.rows.filter(isLive)
-  const all = [...new Set([...state.projects, ...state.rows.map((row) => row.project)])]
-  const names = new Map<string, number>()
-  for (const project of all) names.set(folderName(project), (names.get(folderName(project)) ?? 0) + 1)
-  const nameOf = (project: string) => {
-    const name = folderName(project)
-    if ((names.get(name) ?? 0) < 2) return oneLine(name, 80)
-    return oneLine(`${name} (${folderName(project.slice(0, project.length - name.length))})`, 80)
-  }
-  return all
-    .map((project) => ({ project, name: nameOf(project) }))
+  return [...projectNames(state)]
+    .map(([project, name]) => ({ project, name }))
     .sort((a, b) => a.name.localeCompare(b.name))
     .flatMap(({ project, name }) => {
       const own = live.filter((row) => row.project === project)
@@ -190,7 +198,7 @@ export function projectOfFilter(filter: string, state: Pick<BoardState, 'rows' |
   return null
 }
 
-function cardOf(row: TaskRow, filters: string[], state: BoardState, featureNames: ReadonlyMap<string, string>, locale: string): CardModel {
+function cardOf(row: TaskRow, filters: string[], state: BoardState, featureNames: ReadonlyMap<string, string>, projectName: string | undefined, locale: string): CardModel {
   const card: CardModel = {
     id: row.id,
     task: true,
@@ -205,6 +213,7 @@ function cardOf(row: TaskRow, filters: string[], state: BoardState, featureNames
   }
   const line = supportingLine(row)
   if (line) card.line = line
+  if (filters.includes(EVERY)) card.project = projectName ?? folderName(row.project)
   const parts = footerOf(row, {
     settings: state.settings,
     working: state.working,
@@ -280,6 +289,7 @@ export const FULL_CAPS: Caps = { lane: LANE_SHOWN, done: DONE_SHOWN }
 export function boardModel(state: BoardState, filters: Iterable<string>, caps: Caps = FULL_CAPS, locale = 'en', keep: Keep = new Map()): BoardModel {
   const wanted = [...new Set(filters)]
   const featureNames = new Map(state.features.map((feature) => [feature.id, feature.name]))
+  const names = wanted.includes(EVERY) ? projectNames(state) : new Map<string, string>()
   const lanes = {} as Record<Lane, CardModel[]>
   for (const lane of LANES) {
     const rows = laneRows(state.rows, lane)
@@ -293,7 +303,9 @@ export function boardModel(state: BoardState, filters: Iterable<string>, caps: C
       if (hidden > 0) more.push(moreCard(`more:${lane}:${i}`, hidden, filter))
     }
     lanes[lane] = [
-      ...rows.filter((row) => drawnFor.has(row.id)).map((row) => cardOf(row, drawnFor.get(row.id) ?? [], state, featureNames, locale)),
+      ...rows
+        .filter((row) => drawnFor.has(row.id))
+        .map((row) => cardOf(row, drawnFor.get(row.id) ?? [], state, featureNames, names.get(row.project), locale)),
       ...more,
     ]
   }
@@ -396,6 +408,8 @@ export function noStartWords(lane: Lane, pickUpReady: boolean): string {
 export type DetailView = {
   id: string
   title: string
+  /** The name of the task's project. */
+  project: string
   archived: boolean
   live: boolean
   inReview: boolean
@@ -434,7 +448,7 @@ export type DetailView = {
 /** A task's detail as a viewer's drawer holds it, cut to fit the view: the body first, then the oldest notes shown. */
 export function detailView(
   detail: TaskDetail,
-  state: Pick<BoardState, 'settings' | 'now'>,
+  state: Pick<BoardState, 'settings' | 'now' | 'rows' | 'projects'>,
   limitClis: readonly string[],
   options: { withBody?: boolean; budget?: number } = {},
 ): DetailView {
@@ -449,6 +463,7 @@ export function detailView(
   const start: StartChoice = !rule ? 'none' : rule.kind === 'reset' ? 'reset' : rule.at <= now ? 'now' : 'at'
   const resetKnown = shownAgent !== null && limitClis.includes(shownAgent.cli)
   const { links, hidden: hiddenLinks } = linksOf(detail)
+  const project = projectNames(state).get(task.project) ?? folderName(task.project)
   const make = (bodyMax: number, notesMax: number, linksMax: number): DetailView => {
     const shownLinks = links.slice(0, linksMax)
     const hiddenLinkCount = hiddenLinks + links.length - shownLinks.length
@@ -461,6 +476,7 @@ export function detailView(
     return {
       id: task.id,
       title: oneLine(task.title, 200) || task.id,
+      project,
       archived: task.archived,
       live,
       inReview: live && task.lane === 'in_review',
