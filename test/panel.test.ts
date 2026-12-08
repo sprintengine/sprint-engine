@@ -445,6 +445,15 @@ test('the archive lists what a card archived, and a task is restored from it; a 
   await viewer.press({ type: 'Button', text: 'Restore' })
   await drawn(viewer)
   assert.deepEqual(cardsIn(viewer, 'triage'), ['A'])
+  // With nothing archived, the archive says so for the project that the viewer shows, or for every project.
+  await viewer.press({ type: 'IconButton', label: 'Archived tasks' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/archivedMore'), 'No task of this project is archived.')
+  await viewer.press({ type: 'ListItem', label: 'Every project' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/archivedMore'), 'No task is archived.')
+  await viewer.press({ type: 'ListItem', label: 'app' })
+  await drawn(viewer)
 
   await viewer.press({ type: 'BoardCard', label: 'B' })
   await drawn(viewer)

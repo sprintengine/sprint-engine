@@ -367,6 +367,13 @@ export type ArchivedRow = { id: string; title: string; project: string }
 /** What the archive's list may take in a viewer's view. */
 export const ARCHIVE_BUDGET = 20 * 1024
 
+/** What the archive says when the filter shows no archived task. */
+function noneArchivedWords(filter: string): string {
+  if (filter.startsWith('p:')) return 'No task of this project is archived.'
+  if (filter.startsWith('f:')) return 'No task of this feature is archived.'
+  return 'No task is archived.'
+}
+
 /** The archived tasks that a filter shows, the most recently changed first, cut to fit the view, and a sentence for the rest. */
 export function archivedView(state: Pick<BoardState, 'rows'>, filter: string): { rows: ArchivedRow[]; more: string } {
   const all = state.rows.filter((row) => row.archived && filterHolds(filter, row)).sort((a, b) => b.updatedAt - a.updatedAt)
@@ -378,7 +385,7 @@ export function archivedView(state: Pick<BoardState, 'rows'>, filter: string): {
     rows = rowsOf(shown)
   }
   const hidden = all.length - rows.length
-  return { rows, more: hidden > 0 ? hiddenArchivedWords(hidden) : all.length === 0 ? 'No task is archived.' : '' }
+  return { rows, more: hidden > 0 ? hiddenArchivedWords(hidden) : all.length === 0 ? noneArchivedWords(filter) : '' }
 }
 
 // --- A task's detail, in a viewer's view ----------------------------------------
