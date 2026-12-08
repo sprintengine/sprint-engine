@@ -17,7 +17,7 @@ import type {
   ModuleConversationSummary,
 } from '@builddog/extension-sdk'
 
-import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
+import { type Commit, type Engine, type Guard, launchIsActive, startIsDue } from './engine'
 import { type BoardIndex, type BoardSettings, type Holder, type Lane, type LimitStop, type LimitWait, normaliseUrl, type Task, type TaskRow } from './model'
 import type { Projects } from './projects'
 import { chatName, limitResumePrompt, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
@@ -806,8 +806,8 @@ export function createLauncher(deps: LauncherDeps) {
      * the extension did not start cannot be sent messages: the note stays in
      * the task's log, where the agent reads it on its next sprint_get.
      */
-    async sendBack(id: string, note: string, commandId?: string): Promise<SendBackResult> {
-      const task = await engine.sendBack(id, note)
+    async sendBack(id: string, note: string, commandId?: string, guard?: Guard): Promise<SendBackResult> {
+      const task = await engine.sendBack(id, note, guard)
       const holder = task.holder
       if (!holder) {
         return { task, delivered: false, reason: 'No chat holds this task, so it went back to Ready with the note in its log.' }

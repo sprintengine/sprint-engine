@@ -6,7 +6,7 @@
 // agent's tool call is checked. An operation answers `{ ok: true, result }`,
 // or `{ ok: false, code, message }` with a sentence that the panel shows.
 
-import type { Engine, FeatureView } from './engine'
+import type { Engine, FeatureView, Guard } from './engine'
 import { OpError } from './errors'
 import { type Launcher, RESET_MARGIN_MS } from './launcher'
 import { type BoardSettings, type Feature, type Lane, LIMITS, MAX_AGENTS_LIMIT, normaliseUrl, type StartRule, type Task } from './model'
@@ -56,8 +56,12 @@ export type OwnerOperation = keyof OwnerResults
 
 export type OwnerAnswer<R> = { ok: true; result: R } | { ok: false; code: string; message: string }
 
-/** What an operation runs for: the project that a new task or feature goes to, and the command's id. */
-export type OwnerContext = { project?: string; commandId?: string }
+/**
+ * What an operation runs for: the project that a new task or feature goes to,
+ * the command's id, and a check of the task under the board's lock for a move,
+ * an archive, a delete or a send back.
+ */
+export type OwnerContext = { project?: string; commandId?: string; guard?: Guard }
 
 /** How long a delete waits for the board to stop the chat of the task that it deletes (ms). */
 const STOP_WAIT_MS = 5_000
@@ -162,7 +166,7 @@ export function createOwner(deps: OwnerDeps) {
     // there: it is refused when the task has left it.
     'task.move': {
       allowed: ['id', 'lane', 'index', 'before', 'after', 'from'],
-      async run(input) {
+      async run(input, context) {
         const lane = read.lane(input, 'lane')
         if (!lane) throw new read.InputError('"lane" is required.')
         const index = read.integer(input, 'index', 0, 100_000)
@@ -171,16 +175,16 @@ export function createOwner(deps: OwnerDeps) {
         const from = read.lane(input, 'from')
         // A place that names a card is found under the board's lock, where no other change can move that card first.
         const at = before !== undefined ? { before } : after !== undefined ? { after } : index
-        return engine.move(id(input), lane as Lane, at, owner, from)
+        return engine.move(id(input), lane as Lane, at, owner, from, context.guard)
       },
     },
 
     'task.archive': {
       allowed: ['id', 'archived'],
-      async run(input) {
+      async run(input, context) {
         const archived = read.bool(input, 'archived')
         if (archived === undefined) throw new read.InputError('"archived" is required.')
-        return engine.archive(id(input), archived, owner)
+        return engine.archive(id(input), archived, owner, context.guard)
       },
     },
 
@@ -191,10 +195,10 @@ export function createOwner(deps: OwnerDeps) {
     // ready, and is stopped then, so the delete waits for that too.
     'task.delete': {
       allowed: ['id'],
-      async run(input) {
+      async run(input, context) {
         const taskId = id(input)
         let task = await engine.get(taskId)
-        if (!task.archived) task = await engine.archive(taskId, true, owner)
+        if (!task.archived) task = await engine.archive(taskId, true, owner, context.guard)
         let timer: ReturnType<typeof setTimeout> | undefined
         const deadline = new Promise<void>((resolve) => {
           timer = setTimeout(resolve, STOP_WAIT_MS)
@@ -233,7 +237,7 @@ export function createOwner(deps: OwnerDeps) {
       async run(input, context) {
         const note = (read.text(input, 'note', { max: LIMITS.note, required: true }) as string).trim()
         if (!note) throw new read.InputError('Write a note for the agent before you send the task back.')
-        return launcher.sendBack(id(input), note, context.commandId)
+        return launcher.sendBack(id(input), note, context.commandId, context.guard)
       },
     },
 

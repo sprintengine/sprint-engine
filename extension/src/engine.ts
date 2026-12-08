@@ -169,6 +169,13 @@ export type Engine = ReturnType<typeof createEngine>
  */
 export type Place = number | { before: string } | { after: string }
 
+/**
+ * A check of the task as it is under the board's lock, which throws an
+ * OpError to refuse the change. The panel uses it for what depends on the task
+ * at the moment of the change, such as whether a chat would be stopped.
+ */
+export type Guard = (task: Task) => void
+
 /** The place among `ids` (in the lane's order, without the moved task) that `at` names. */
 export function placeIn(ids: readonly string[], at: Place): number {
   if (typeof at === 'number') return at
@@ -532,10 +539,11 @@ export function createEngine(deps: EngineDeps) {
      * A place that names a card is found under the board's lock, so another
      * move, take or add that lands first does not put the card one place off.
      */
-    async move(id: string, lane: Lane, at: Place | undefined, actor: Actor, from?: Lane) {
+    async move(id: string, lane: Lane, at: Place | undefined, actor: Actor, from?: Lane, guard?: Guard) {
       return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (from !== undefined) stillIn(task, from, 'moved')
+        guard?.(task)
         if (actor.kind !== 'owner' && task.lane === 'done' && lane !== 'done') {
           throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         }
@@ -762,10 +770,11 @@ export function createEngine(deps: EngineDeps) {
      * archived, after the owner read it, so that a late answer cannot reopen
      * work that is done.
      */
-    async sendBack(id: string, text: string) {
+    async sendBack(id: string, text: string, guard?: Guard) {
       return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         stillIn(task, 'in_review', 'sent back')
+        guard?.(task)
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
         note(task, { kind: 'owner' }, text, true)
@@ -774,10 +783,11 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async archive(id: string, archived: boolean, actor: Actor) {
+    async archive(id: string, archived: boolean, actor: Actor, guard?: Guard) {
       return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.archived === archived) return task
+        guard?.(task)
         const before = structuredClone(task)
         task.archived = archived
         if (archived) {

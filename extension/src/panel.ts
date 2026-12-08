@@ -80,10 +80,10 @@ import {
 } from './board'
 import { LANE_LOOK, pullRequestNumber } from './cards'
 import { chatTarget } from './detail'
-import type { Engine } from './engine'
+import type { Engine, Guard } from './engine'
 import { OpError } from './errors'
 import type { Launcher } from './launcher'
-import { DEFAULT_SETTINGS, LANE_TITLES, LANES, type Lane as LaneId, LIMITS } from './model'
+import { DEFAULT_SETTINGS, LANE_TITLES, LANES, type Lane as LaneId, LIMITS, type TaskRow } from './model'
 import type { Owner, OwnerAnswer, StartInput, TaskDetail } from './owner'
 import type { Projects } from './projects'
 import type { LimitSource } from './sources'
@@ -193,7 +193,7 @@ const header = Row({
         Switch({
           label: bind('/settings/pickUpLabel'),
           checked: bind('/settings/pickUp'),
-          disabled: call('or', { values: [not(bind('/settings/hasCli')), not(may)] }),
+          disabled: call('or', { values: [not(bind('/settings/hasCli')), not(may), not(bind('/view/canStart'))] }),
           onChange: action('settings.pickUp'),
         }),
         IconButton({ icon: 'lifecycle-archived', label: 'Archived tasks', variant: 'ghost', onPress: action('archive.open') }),
@@ -269,6 +269,7 @@ const taskPane = Stack({
               text: 'Send back',
               variant: 'outline',
               checks: required('/view/reply', 'Write what the agent should change first.'),
+              disabled: not(bind('/view/canSend')),
               onPress: action('task.sendBack', { context: { id: taskId, note: bind('/view/reply') } }),
             }),
           ],
@@ -332,7 +333,7 @@ const taskPane = Stack({
       options: task('startOptions'),
       value: task('start'),
       visible: task('showStart'),
-      disabled: not(may),
+      disabled: call('or', { values: [not(may), not(bind('/view/canStart'))] }),
       onChange: action('task.start', { context: { id: taskId } }),
     }),
     DateTimeInput({
@@ -341,7 +342,7 @@ const taskPane = Stack({
       value: task('startAt'),
       min: task('startMin'),
       visible: both(task('showStart'), equals(task('start'), 'at')),
-      disabled: not(may),
+      disabled: call('or', { values: [not(may), not(bind('/view/canStart'))] }),
       onChange: action('task.startAt', { context: { id: taskId } }),
     }),
     Row({
@@ -505,6 +506,8 @@ const HOUR = 3_600_000
 const REPEAT_MS = 5_000
 /** How long a press is remembered by its revision, which is only to keep the list short. */
 const PRESS_KEPT_MS = 60_000
+const CREATE_REFUSED = 'This would start an agent, which needs the right to create chats in BuildDog. This window does not have it.'
+const OPERATE_REFUSED = 'This would stop or message the chat that works on this task, which needs the right to operate chats in BuildDog. This window does not have it.'
 /** How many of the tasks that a viewer just added or moved its lanes keep drawn. */
 const KEPT = 10
 
@@ -778,6 +781,57 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     return false
   }
 
+  // --- Rights to chats -----------------------------------------------------------
+  //
+  // The board's queue creates chats, and sends to or stops them, as the
+  // worker's own work, which BuildDog no longer checks against the viewer who
+  // pressed. So a press that leads to a chat being created needs the right to
+  // create chats, and one that sends to or stops a chat that the board started
+  // needs the right to operate chats, unless the viewer is the person at the
+  // machine. What a change does to a chat depends on the task at that moment,
+  // so the check runs under the board's lock, as the change's guard, where no
+  // other viewer's press can change the task between the check and the change.
+
+  const holds = (event: Event, grant: 'conversation:create' | 'conversation:operate'): boolean =>
+    event.viewer.invoker.clientId === 'owner' || event.viewer.invoker.grants.includes(grant)
+  /** Refuses the press unless the viewer may create chats; true when it was refused. */
+  const refusedCreate = (event: Event): boolean => {
+    if (holds(event, 'conversation:create')) return false
+    event.edit.refuse(CREATE_REFUSED)
+    return true
+  }
+  /** Whether a chat that the board started works on the task, or is being started for it. */
+  const boardChat = (task: Pick<TaskRow, 'holder' | 'launch'>): boolean => Boolean(task.holder?.ownChat) || (task.launch !== undefined && !task.launch.failed)
+
+  /** The guard of a change that may start, stop or message a chat, for a viewer without both rights to chats. */
+  const chatGuard = async (event: Event, change: { kind: 'move'; to: LaneId } | { kind: 'archive' | 'restore' | 'sendBack' }): Promise<Guard | undefined> => {
+    const create = holds(event, 'conversation:create')
+    const operate = holds(event, 'conversation:operate')
+    if (create && operate) return undefined
+    // Turning pick-up on is itself refused to such a viewer, so the setting read here is the owner's.
+    const { pickUpReady } = await engine.settings()
+    const needCreate = (): void => {
+      if (!create) throw new OpError('not_allowed', CREATE_REFUSED)
+    }
+    const needOperate = (): void => {
+      if (!operate) throw new OpError('not_allowed', OPERATE_REFUSED)
+    }
+    return (task) => {
+      const starts = pickUpReady || task.start !== undefined
+      if (change.kind === 'move') {
+        if (change.to === 'ready' && task.lane !== 'ready' && starts) needCreate()
+        if ((change.to === 'ready' || change.to === 'triage') && task.lane !== change.to && boardChat(task)) needOperate()
+      } else if (change.kind === 'archive') {
+        if (!task.archived && task.lane !== 'done' && boardChat(task)) needOperate()
+      } else if (change.kind === 'restore') {
+        if (task.archived && task.lane === 'ready' && starts) needCreate()
+      } else if (task.holder?.ownChat) needOperate()
+      // A task that no chat holds goes back to Ready.
+      else if (!task.holder && starts) needCreate()
+    }
+  }
+  const guarded = (guard: Guard | undefined): { guard?: Guard } => (guard ? { guard } : {})
+
   /**
    * Where a card that a viewer dropped goes: before the card that it was
    * dropped in front of, which the worker finds under the board's lock. A card
@@ -827,7 +881,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const row = (await engine.readIndex()).rows.find((each) => each.id === id)
       if (!row || row.archived) return event.edit.refuse(`Task ${id} is no longer on the board, so it was not moved.`)
       const from = move.fromLaneId
-      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) })
+      const guard = await chatGuard(event, { kind: 'move', to })
+      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) }, guarded(guard))
       if (!done(answer, event)) return
       keepFor(event.viewer.id, id)
       await publish()
@@ -897,12 +952,14 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     },
 
     async 'task.archive'(event) {
-      if (!done(await owner.run('task.archive', { id: event.context.id, archived: true }), event)) return
+      const guard = await chatGuard(event, { kind: 'archive' })
+      if (!done(await owner.run('task.archive', { id: event.context.id, archived: true }, guarded(guard)), event)) return
       await publish()
     },
 
     async 'task.restore'(event) {
-      if (!done(await owner.run('task.archive', { id: event.context.id, archived: false }), event)) return
+      const guard = await chatGuard(event, { kind: 'restore' })
+      if (!done(await owner.run('task.archive', { id: event.context.id, archived: false }, guarded(guard)), event)) return
       await publish()
     },
 
@@ -914,7 +971,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     },
 
     async 'task.delete'(event) {
-      const answer = await owner.run('task.delete', { id: event.context.id })
+      const guard = await chatGuard(event, { kind: 'archive' })
+      const answer = await owner.run('task.delete', { id: event.context.id }, guarded(guard))
       event.view.write('/view/confirm', false)
       if (!done(answer, event)) return
       const drawn = drawers.get(event.viewer.id)
@@ -929,7 +987,9 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     },
 
     async 'task.sendBack'(event) {
-      const answer = await owner.run('task.send-back', { id: event.context.id, note: event.context.note })
+      // The note goes to the chat that holds the task; a task that no chat holds goes back to Ready, where the board may start one.
+      const guard = await chatGuard(event, { kind: 'sendBack' })
+      const answer = await owner.run('task.send-back', { id: event.context.id, note: event.context.note }, guarded(guard))
       if (!done(answer, event)) return
       event.view.remove('/view/reply')
       event.view.write('/view/notice', answer.result.delivered ? '' : (answer.result.reason ?? ''))
@@ -972,6 +1032,10 @@ export function createBoardPanel(deps: BoardPanelDeps) {
                 ? { kind: 'at', at: Math.ceil((deps.now() + 1) / HOUR) * HOUR }
                 : undefined
       if (start === undefined) return event.edit.refuse('That start is not one that the board knows.')
+      if (start !== null && refusedCreate(event)) {
+        await redraw(event.viewer.id, event.workspaceId, true)
+        return
+      }
       const answer = await owner.run('task.set-start', { id: event.context.id, start })
       if (!answer.ok) await redraw(event.viewer.id, event.workspaceId, true)
       if (!done(answer, event)) return
@@ -981,6 +1045,10 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     async 'task.startAt'(event) {
       const at = event.context.$event
       const start: StartInput = typeof at === 'number' ? { kind: 'at', at } : null
+      if (start !== null && refusedCreate(event)) {
+        await redraw(event.viewer.id, event.workspaceId, true)
+        return
+      }
       const answer = await owner.run('task.set-start', { id: event.context.id, start })
       if (!answer.ok) await redraw(event.viewer.id, event.workspaceId, true)
       if (!done(answer, event)) return
@@ -1055,6 +1123,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     async 'settings.pickUp'(event) {
       const on = event.context.$event
       if (typeof on !== 'boolean') return event.edit.refuse('That switch could not be read.')
+      if (on && refusedCreate(event)) return
       if (!done(await owner.run('settings.set', { pickUpReady: on }), event)) return
       await publish()
     },
@@ -1085,6 +1154,9 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const { invoker } = opening
       return {
         canOperate: invoker.clientId === 'owner' || invoker.grants.includes('extension:operate'),
+        // The controls that start an agent, or send to its chat, are disabled for a viewer that may not.
+        canStart: invoker.clientId === 'owner' || invoker.grants.includes('conversation:create'),
+        canSend: invoker.clientId === 'owner' || invoker.grants.includes('conversation:operate'),
         filter,
         project: projectKeyOf(filter),
         counts: countsFor(state.rows, filter),

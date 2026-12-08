@@ -558,6 +558,67 @@ test('a viewer that may only look is shown no control that changes the board', a
   clean(looking, owning)
 })
 
+test('a viewer without the rights to chats cannot start an agent, or stop or message one, through the board', async () => {
+  const { engine, owner, fake, drawn, worker, chats, settled } = await board()
+  await engine.add(ROOT, { title: 'Held' }, owner)
+  await engine.add(ROOT, { title: 'Waiting' }, owner)
+  await engine.add(ROOT, { title: 'Scheduled' }, owner)
+  // The board starts a chat for Held, and then picks up every task that enters Ready.
+  await engine.setSettings({ pickUpReady: true, maxAgents: 1 })
+  await engine.move('t1', 'ready', 0, owner)
+  await settled()
+  assert.equal((await engine.get('t1')).holder?.ownChat, true)
+  const tablet = await openSurface(fake, {
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    invoker: { clientId: 'tablet', deviceName: 'Tablet', grants: ['extension:read', 'extension:operate'] },
+  })
+  await drawn(tablet)
+  assert.equal(tablet.read('/view/canOperate'), true)
+  assert.equal(tablet.read('/view/canStart'), false)
+  assert.equal(tablet.find({ type: 'Switch' })?.props.disabled, true)
+
+  // A task moved into Ready would be started by the board.
+  await tablet.move({ type: 'BoardCard', label: 'Waiting' }, { toLaneId: 'ready', index: 0 })
+  await drawn(tablet)
+  assert.match(tablet.refusals.at(-1)?.sentence ?? '', /needs the right to create chats/)
+  assert.equal((await engine.get('t2')).lane, 'triage')
+
+  // Archiving a task stops the chat that the board started for it.
+  await tablet.choose({ type: 'BoardCard', label: 'Held' }, 'Archive')
+  await drawn(tablet)
+  assert.match(tablet.refusals.at(-1)?.sentence ?? '', /needs the right to operate chats/)
+  assert.equal((await engine.get('t1')).archived, false)
+
+  // A start is refused by the worker too, for a window that sends it although the control is disabled.
+  await tablet.press({ type: 'BoardCard', label: 'Scheduled' })
+  await drawn(tablet)
+  assert.equal(tablet.find({ type: 'Select', label: 'When it starts' })?.props.disabled, true)
+  worker.panel?.panel.view(tablet.viewerId).write('/view/canStart', true)
+  await tablet.settled()
+  await tablet.select({ type: 'Select', label: 'When it starts' }, 'now')
+  await drawn(tablet)
+  assert.match(tablet.refusals.at(-1)?.sentence ?? '', /needs the right to create chats/)
+  assert.equal((await engine.get('t3')).start, undefined)
+  assert.equal(chats().length, 1)
+
+  // A window that may create chats starts one.
+  const laptop = await openSurface(fake, {
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    invoker: { clientId: 'laptop', deviceName: 'Laptop', grants: ['extension:read', 'extension:operate', 'conversation:create'] },
+  })
+  await drawn(laptop)
+  await laptop.press({ type: 'BoardCard', label: 'Scheduled' })
+  await drawn(laptop)
+  await laptop.select({ type: 'Select', label: 'When it starts' }, 'now')
+  await drawn(laptop)
+  assert.deepEqual(laptop.refusals, [])
+  // "As soon as an agent is free" is kept as a start at the moment that it was chosen.
+  assert.equal((await engine.get('t3')).start?.kind, 'at')
+  clean(tablet, laptop)
+})
+
 test('a viewer’s view stays within 32 KiB with every field at its longest', async () => {
   const { engine, owner, open, drawn } = await board()
   const long = (length: number) => '"\\<'.repeat(Math.ceil(length / 3)).slice(0, length)

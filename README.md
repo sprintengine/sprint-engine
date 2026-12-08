@@ -365,6 +365,17 @@ with a sentence that says where it is now.
 Starting an agent never makes a press wait: the press records when the task
 starts, and the worker's own queue starts the chat.
 
+The board's queue creates chats, and sends to or stops them, as the worker's
+own work, so BuildDog does not check that work against the viewer who pressed.
+The board checks it instead. A press that would start an agent, such as a
+start, turning pick-up on, or a move into Ready while the board picks tasks
+up, needs the right to create chats. A press that would stop or message a
+chat that the board started, such as Send back, an archive or a move back to
+Triage, needs the right to operate chats. Your own windows hold both. A paired
+device without them is refused with a sentence, and its start controls are
+disabled. The check reads the task under the board's lock, at the moment of
+the change.
+
 BuildDog refuses every action of a viewer that may only look, such as a paired
 device without leave to change extensions. Such a viewer is shown the board
 without the fields, switches, menus and buttons that change it, and its cards
