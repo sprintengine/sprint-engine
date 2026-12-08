@@ -81,6 +81,7 @@ import {
 import { LANE_LOOK, pullRequestNumber } from './cards'
 import { chatTarget } from './detail'
 import type { Engine } from './engine'
+import { OpError } from './errors'
 import type { Launcher } from './launcher'
 import { DEFAULT_SETTINGS, LANE_TITLES, LANES, type Lane as LaneId, LIMITS } from './model'
 import type { Owner, OwnerAnswer, StartInput, TaskDetail } from './owner'
@@ -654,6 +655,36 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     showDetail(viewerId, answer.result, drawn)
   }
 
+  /** Workspaces that have no project folder, which show every project and are not asked again. */
+  const homeless = new Set<string>()
+  /** Workspaces whose project could not be told, said once each. */
+  const unknown = new Set<string>()
+
+  /**
+   * Finds the project of a workspace that the board is open in. A workspace
+   * that BuildDog does not know yet, or whose lookup failed, is asked again at
+   * the next publish; until then it shows every project. Answers true when the
+   * project was found now.
+   */
+  const findHome = async (workspaceId: string | null): Promise<boolean> => {
+    if (workspaceId === null || homes.has(workspaceId) || homeless.has(workspaceId)) return false
+    try {
+      const project = await projects.projectFor(workspaceId)
+      homes.set(workspaceId, project)
+      unknown.delete(workspaceId)
+      // The board's chats for this project start from the workspace that the owner opened the board from.
+      await engine.rememberHome(project, workspaceId, true)
+      return true
+    } catch (error) {
+      if (error instanceof OpError && error.code === 'not_allowed') homeless.add(workspaceId)
+      if (!unknown.has(workspaceId)) {
+        unknown.add(workspaceId)
+        deps.log(`Sprint Engine could not tell the project of a workspace: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return false
+    }
+  }
+
   // --- Publishing ---------------------------------------------------------------
   //
   // One publish runs at a time. A change while one runs marks the board dirty,
@@ -678,9 +709,28 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       if (panel.viewers(workspaceId).length > 0 || !panel.forget(workspaceId)) continue
       rooms.delete(workspaceId)
       // Its project is asked again when the board is next opened there.
-      if (workspaceId !== null) homes.delete(workspaceId)
+      if (workspaceId !== null) {
+        homes.delete(workspaceId)
+        homeless.delete(workspaceId)
+        unknown.delete(workspaceId)
+      }
     }
     if (rooms.size === 0) return
+    // A workspace whose project was not known when the board opened there is asked again. Its viewers that chose no filter move to it.
+    for (const workspaceId of rooms) {
+      if (!(await findHome(workspaceId))) continue
+      const filter = homeFilter(workspaceId)
+      for (const viewer of panel.viewers(workspaceId)) {
+        if (filters.has(viewer.id) || !present(viewer.id)) continue
+        try {
+          const view = panel.view(viewer.id)
+          view.write('/view/filter', filter)
+          view.write('/view/project', projectKeyOf(filter))
+        } catch (error) {
+          deps.log(`Sprint Engine could not draw the board for one viewer: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
     state = await readBoard()
     for (const workspaceId of rooms) {
       const wanted = [homeFilter(workspaceId), ...panel.viewers(workspaceId).map((viewer) => filterOf(viewer.id, workspaceId))]
@@ -1015,17 +1065,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     layout: boardLayout,
     async load(workspaceId): Promise<JsonObject> {
       rooms.add(workspaceId)
-      if (workspaceId !== null && !homes.has(workspaceId)) {
-        try {
-          const project = await projects.projectFor(workspaceId)
-          homes.set(workspaceId, project)
-          // The board's chats for this project start from the workspace that the owner opened the board from.
-          await engine.rememberHome(project, workspaceId, true)
-        } catch (error) {
-          // A workspace with no project folder shows every project. One that BuildDog does not know yet is asked again next time.
-          deps.log(`Sprint Engine could not tell the project of a workspace: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
+      await findHome(workspaceId)
       state = await readBoard()
       const wanted: string[] = [homeFilter(workspaceId), ...panel.viewers(workspaceId).map((viewer) => filterOf(viewer.id, workspaceId))]
       // What changed while this model loaded, and the cards of its filter in the other workspaces, go out once it has.

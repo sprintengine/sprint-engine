@@ -208,6 +208,38 @@ test('a project is listed while it has tasks or features, or while the board is 
   clean(app)
 })
 
+test('a workspace whose project was not known when the board opened is asked again at the next change', async () => {
+  let known = false
+  const made = await setup({
+    workspaces: [{ id: 'ws-site', name: 'Site', folderPath: SITE, mode: 'standard' }],
+    services: {
+      'core.workspace-context': (registry) => ({
+        ...registry,
+        // BuildDog does not know the site's workspace yet.
+        get: async (...args: unknown[]) => (args.includes('ws-site') && !known ? null : registry.get?.(...args)),
+      }),
+    },
+  })
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    const viewer = await openSurface(made.fake, { panelId: 'board', workspaceId: 'ws-site' })
+    await made.settled()
+    await viewer.settled()
+    assert.equal(viewer.read('/view/filter'), '*')
+    known = true
+    await made.engine.add(SITE, { title: 'Site card' }, made.owner)
+    await made.settled()
+    await made.worker.panel?.settled()
+    await viewer.settled()
+    assert.equal(viewer.read('/view/filter'), projectFilter(SITE))
+    assert.deepEqual(cardsIn(viewer, 'triage'), ['Site card'])
+    clean(viewer)
+  } finally {
+    console.warn = warn
+  }
+})
+
 test('an agent’s change through the tools reaches an open board', async () => {
   const { fake, open, drawn } = await board()
   const viewer = await open()
