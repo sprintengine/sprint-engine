@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import type { ModulePullRequestService } from '@builddog/extension-sdk'
+
 import { asChat, ROOT, reopen, setup } from './harness'
 
 const PR = 'https://github.com/owner/repo/pull/42'
@@ -173,11 +175,16 @@ test('a pull request that closed without merging is let go, and its task stays w
 })
 
 test('the board never watches more pull requests than the app allows, prefers the tasks in progress, and watches the rest as room frees', async () => {
-  const { engine, owner, settled, pullRequests, worker } = await setup()
+  const { engine, owner, settled, pullRequests, worker, advance } = await setup()
   for (let n = 1; n <= 55; n += 1) {
     const lane = n > 50 ? 'in_progress' : 'triage'
     await engine.add(ROOT, { title: `T${n}`, lane, links: [{ kind: 'pull_request', url: pr(n) }] }, owner)
   }
+  await settled()
+  // Each new watch costs one of the extension's 30 reads of GitHub in ten minutes, so the rest wait for the next window.
+  assert.equal(pullRequests.watched().length, 30)
+  advance(10 * 60_000)
+  worker.launcher.tick()
   await settled()
   const watched = pullRequests.watched()
   assert.equal(watched.length, 50)
@@ -285,15 +292,40 @@ test('a board that cannot be read keeps what is held for it, and the other board
   assert.deepEqual(pullRequests.watched().sort(), [pr(1), pr(2)])
 })
 
+/**
+ * BuildDog does not read a pull request again once it holds it as closed, but
+ * it may learn otherwise, for instance when one of its own chats reopened it.
+ * The fake host keeps a closed reading for good, so this wrapper stands for
+ * BuildDog having learnt that the pull request merged: once `learnt` is set,
+ * a new watch of it hears it merged.
+ */
+function learnsOfMerges(now: () => number) {
+  const learnt = new Set<string>()
+  const wrap = (service: ModulePullRequestService): ModulePullRequestService => ({
+    ...service,
+    watch: (input, listener) => {
+      if (!learnt.has(input.url)) return service.watch(input, listener)
+      const at = now()
+      const number = Number(/\/pull\/(\d+)/.exec(input.url)?.[1] ?? 0)
+      queueMicrotask(() => listener({ url: input.url, number, title: '', state: 'merged', isDraft: false, checks: null, mergedAt: at, readAt: at }))
+      return () => {}
+    },
+  })
+  return { wrap, learn: (url: string) => learnt.add(url) }
+}
+
 test('a task that newly links a pull request that closed asks about it again, and hears that it merged', async () => {
-  const { engine, owner, settled, pullRequests, fake } = await setup()
+  let clock = () => 0
+  const merges = learnsOfMerges(() => clock())
+  const { engine, owner, settled, pullRequests, fake, now } = await setup({ pullRequestService: merges.wrap })
+  clock = now
   await engine.add(ROOT, { title: 'A', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
   await settled()
   fake.services.pullRequests.set({ url: PR, state: 'closed' })
   await settled()
   assert.deepEqual(pullRequests.watched(), [])
   // BuildDog learns later that it was reopened and merged, with nothing watching it.
-  fake.services.pullRequests.set({ url: PR, state: 'merged' })
+  merges.learn(PR)
   await engine.add(ROOT, { title: 'B', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
   await settled()
   assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
@@ -302,22 +334,28 @@ test('a task that newly links a pull request that closed asks about it again, an
 
 test('a pull request that closed is asked about again at most once an hour, a few at a time', async () => {
   const watches: string[] = []
-  const { engine, owner, settled, fake, worker, advance } = await setup({
-    pullRequestService: (service) => ({
-      ...service,
-      watch: (input, listener) => {
-        watches.push(input.url)
-        return service.watch(input, listener)
-      },
-    }),
+  let clock = () => 0
+  const merges = learnsOfMerges(() => clock())
+  const { engine, owner, settled, fake, worker, advance, now } = await setup({
+    pullRequestService: (service) => {
+      const learning = merges.wrap(service)
+      return {
+        ...learning,
+        watch: (input, listener) => {
+          watches.push(input.url)
+          return learning.watch(input, listener)
+        },
+      }
+    },
   })
+  clock = now
   for (let n = 1; n <= 5; n += 1) await engine.add(ROOT, { title: `T${n}`, lane: 'in_progress', links: [{ kind: 'pull_request', url: pr(n) }] }, owner)
   await settled()
   for (let n = 1; n <= 5; n += 1) fake.services.pullRequests.set({ url: pr(n), state: 'closed' })
   await settled()
   watches.length = 0
 
-  fake.services.pullRequests.set({ url: pr(1), state: 'merged' })
+  merges.learn(pr(1))
   worker.launcher.tick()
   await settled()
   assert.deepEqual(watches, [], 'not before an hour has passed')

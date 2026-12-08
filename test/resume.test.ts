@@ -327,7 +327,8 @@ test('a resume that comes straight back with a new stop is not resumed again unt
   advance(30_000)
   const hitAt = now()
   const soon = hitAt + 60_000
-  fake.services.usageLimits.limit('claude-code', soon)
+  // The reading that says so was made at the stop. The fake host counts a window without a time as read now.
+  fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'five_hour', status: 'rejected', resetsAt: soon, observedAt: hitAt }] })
   conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt: soon, hitAt, resumeAt: null })
   advance(1_000)
   releaseSends()

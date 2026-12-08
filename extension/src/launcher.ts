@@ -53,6 +53,7 @@ type Job =
   | { kind: 'catch-up' }
   | { kind: 'working' }
   | { kind: 'watch' }
+  | { kind: 'limits' }
 
 /**
  * How long after a plan limit's reset a waiting task starts, so that it does
@@ -127,7 +128,7 @@ export function createLauncher(deps: LauncherDeps) {
     if (stopped) return
     if (job.kind === 'pump' && queue.some((queued) => queued.kind === 'pump-all' || (queued.kind === 'pump' && queued.root === job.root))) return
     if (job.kind === 'pump-all' && queue.some((queued) => queued.kind === 'pump-all')) return
-    if ((job.kind === 'working' || job.kind === 'watch') && queue.some((queued) => queued.kind === job.kind)) return
+    if ((job.kind === 'working' || job.kind === 'watch' || job.kind === 'limits') && queue.some((queued) => queued.kind === job.kind)) return
     queue.push(job)
     const waking = wake
     wake = null
@@ -167,6 +168,7 @@ export function createLauncher(deps: LauncherDeps) {
     if (job.kind === 'pump') return pump(job.root)
     if (job.kind === 'working') return tellWorking()
     if (job.kind === 'watch') return holdPullRequests()
+    if (job.kind === 'limits') return deps.limits.refresh()
     if (job.kind === 'pump-all') {
       for (const root of await boards.all()) await pump(root)
       return
@@ -790,6 +792,7 @@ export function createLauncher(deps: LauncherDeps) {
 
     /** The regular check: start times, limit resets, tasks that may start now, and pull requests to watch. */
     tick(): void {
+      enqueue({ kind: 'limits' })
       enqueue({ kind: 'pump-all' })
       enqueue({ kind: 'watch' })
     },
