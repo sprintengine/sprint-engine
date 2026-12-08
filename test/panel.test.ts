@@ -277,6 +277,31 @@ test('the shared model holds at most 300 cards, whatever filters its viewers use
   for (const filter of ['*', projectFilter(ROOT), projectFilter(SITE)]) assert.ok(model.lanes.ready.filter((card) => card.in.includes(filter)).length >= 20)
 })
 
+test('a model holds only the filters that its viewers use, so one project keeps its full lanes', () => {
+  const lanes = ['triage', 'ready', 'in_progress', 'in_review'] as const
+  const THIRD = '/Users/dev/projects/docs'
+  const rows = [ROOT, SITE, THIRD].flatMap((project, p) =>
+    Array.from({ length: 400 }, (_, i) => ({
+      id: `t${p * 1000 + i + 1}`,
+      project,
+      title: `Task ${i}`,
+      lane: lanes[i % 4] as (typeof lanes)[number],
+      order: i,
+      archived: false,
+      pullRequests: [],
+      updatedAt: 0,
+    })),
+  )
+  const state = { rows, features: [], projects: [ROOT, SITE, THIRD], settings: { pickUpReady: false, maxAgents: 3 }, working: new Set<string>(), now: 0 }
+  const model = fittedModel(state, [projectFilter(ROOT)])
+  for (const lane of lanes) {
+    assert.equal(model.lanes[lane].length, 50)
+    assert.ok(model.lanes[lane].every((card) => card.in.join() === projectFilter(ROOT)))
+  }
+  // The list of filters still offers every project.
+  assert.equal(model.filters[0]?.key, '*')
+})
+
 test('the archive lists what a card archived, and a task is restored from it; a start is chosen in the drawer', async () => {
   const { engine, owner, open, drawn } = await board()
   await engine.add(ROOT, { title: 'A' }, owner)

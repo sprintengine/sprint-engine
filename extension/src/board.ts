@@ -238,10 +238,13 @@ export const FULL_CAPS: Caps = { lane: LANE_SHOWN, done: DONE_SHOWN }
 
 /**
  * The shared model: for each lane, the cards that any of `filters` draws,
- * each naming the filters that draw it.
+ * each naming the filters that draw it. It holds only the filters that its
+ * viewers use, so a room whose viewers all show one project keeps that
+ * project's cards at full length. A viewer that chooses another filter is
+ * sent the model again with that filter in it before its view changes.
  */
 export function boardModel(state: BoardState, filters: Iterable<string>, caps: Caps = FULL_CAPS, locale = 'en'): BoardModel {
-  const wanted = [...new Set([EVERY, ...filters])]
+  const wanted = [...new Set(filters)]
   const featureNames = new Map(state.features.map((feature) => [feature.id, feature.name]))
   const lanes = {} as Record<Lane, CardModel[]>
   for (const lane of LANES) {
