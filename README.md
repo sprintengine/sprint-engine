@@ -356,9 +356,12 @@ sentence. A change that an agent makes through the tools reaches every open
 board in the same way.
 
 Every press names the task that it acts on. A press that is sent twice is
-done once: a second add or note of the same text from the same window within
-five seconds is refused, and a second Done, move or delete finds the task
-already changed and is refused with a sentence that says where it is now.
+done once. A second add or note of the same text that a window sends before
+it has drawn the first one is refused. The worker tells it by the revision of
+the board that the window had drawn, and by the length of the log that it
+showed, so the same words added again on purpose go in, however soon. A
+second Done, move or delete finds the task already changed and is refused
+with a sentence that says where it is now.
 Starting an agent never makes a press wait: the press records when the task
 starts, and the worker's own queue starts the chat.
 

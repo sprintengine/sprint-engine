@@ -456,6 +456,16 @@ test('a press that is sent twice is done once, and the second is refused with a 
     'That note was just added.',
     'Task t1 is in Done now, so it was not moved.',
   ])
+
+  // The same words added again on purpose, as soon as the first is drawn, go in: a task and a note alike.
+  await viewer.type({ label: 'Add a task' }, 'Once', { submit: true })
+  await drawn(viewer)
+  await viewer.type({ label: 'A note' }, 'Only once.')
+  await viewer.press({ type: 'Button', text: 'Add the note' })
+  await drawn(viewer)
+  assert.equal((await engine.list()).filter((row) => row.title === 'Once').length, 2)
+  assert.equal((await engine.get('t1')).log.filter((note) => note.text === 'Only once.').length, 2)
+  assert.equal(viewer.refusals.length, 3)
 })
 
 test('a viewer that may only look is shown no control that changes the board', async () => {

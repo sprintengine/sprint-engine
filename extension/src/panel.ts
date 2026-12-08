@@ -407,7 +407,7 @@ const taskPane = Stack({
             text: 'Add the note',
             variant: 'outline',
             checks: required('/view/note', 'Write the note first.'),
-            onPress: action('task.note', { context: { id: taskId, text: bind('/view/note') } }),
+            onPress: action('task.note', { context: { id: taskId, text: bind('/view/note'), seen: task('logSize') } }),
           }),
         }),
       ],
@@ -500,8 +500,10 @@ const asJson = (value: unknown): JsonObject => value as JsonObject
 const textOf = (value: Value | undefined): string => (typeof value === 'string' ? value : '')
 const isLane = (value: unknown): value is LaneId => typeof value === 'string' && (LANES as readonly string[]).includes(value)
 const HOUR = 3_600_000
-/** How long the same add or note from one viewer counts as a second press of the first. */
+/** How long the same add or note from one viewer counts as a second press of the first, when the press names no revision. */
 const REPEAT_MS = 5_000
+/** How long a press is remembered by its revision, which is only to keep the list short. */
+const PRESS_KEPT_MS = 60_000
 /** How many of the tasks that a viewer just added or moved its lanes keep drawn. */
 const KEPT = 10
 
@@ -520,18 +522,27 @@ export function createBoardPanel(deps: BoardPanelDeps) {
   /** What each viewer was last sent at a path that only the worker writes, so that an unchanged value is not sent again. */
   const told = new Map<string, Map<string, string>>()
   /**
-   * The adds and notes that each viewer made in the last few seconds. A press
-   * that is sent twice, such as a second Enter before the field was emptied,
-   * carries the same text again, and is refused rather than done twice.
+   * The adds and notes that each viewer made lately. A press that is sent
+   * twice, such as a second Enter before the field was emptied, carries the
+   * same text at the same revision of the model, and is refused rather than
+   * done twice. A second real add comes after the viewer drew the first one,
+   * which changed the model, and a second real note names the longer log that
+   * the viewer saw, so both go in, however soon. Only a press that names no
+   * revision falls back to counting a repeat within a few seconds.
    */
   const recent = new Map<string, number>()
   const again = (event: Event, what: string): boolean => {
     const now = deps.now()
-    for (const [key, at] of recent) if (now - at > REPEAT_MS) recent.delete(key)
-    const key = `${event.viewer.id}\n${what}`
+    for (const [key, until] of recent) if (now > until) recent.delete(key)
+    const marked = Number.isFinite(event.revision)
+    const key = marked ? `${event.viewer.id}\n${event.revision}\n${what}` : `${event.viewer.id}\n${what}`
     if (recent.has(key)) return true
-    recent.set(key, now)
+    recent.set(key, now + (marked ? PRESS_KEPT_MS : REPEAT_MS))
     return false
+  }
+  const forgetPress = (event: Event, what: string): void => {
+    recent.delete(`${event.viewer.id}\n${event.revision}\n${what}`)
+    recent.delete(`${event.viewer.id}\n${what}`)
   }
   /** The tasks that each viewer has just added or moved, the newest last, which its lanes draw even when they are cut. */
   const kept = new Map<string, string[]>()
@@ -552,9 +563,6 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       keep.set(filter, set)
     }
     return keep
-  }
-  const forgetPress = (event: Event, what: string): void => {
-    recent.delete(`${event.viewer.id}\n${what}`)
   }
   let state: BoardState = { rows: [], features: [], projects: [], settings: DEFAULT_SETTINGS, working: new Set(), now: deps.now() }
 
@@ -869,7 +877,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     async 'task.note'(event) {
       const text = textOf(event.context.text).trim()
       if (!text) return event.edit.refuse('Write the note first.')
-      const press = `note\n${textOf(event.context.id)}\n${text}`
+      // The log that the viewer saw tells a second real note from the same press sent twice.
+      const press = `note\n${textOf(event.context.id)}\n${String(event.context.seen ?? '')}\n${text}`
       if (again(event, press)) return event.edit.refuse('That note was just added.')
       const answer = await owner.run('task.note', { id: event.context.id, text })
       if (!answer.ok) forgetPress(event, press)

@@ -410,6 +410,8 @@ export type DetailView = {
   title: string
   /** The name of the task's project. */
   project: string
+  /** How many entries the task's log has had, which a note's press carries. */
+  logSize: number
   archived: boolean
   live: boolean
   inReview: boolean
@@ -477,6 +479,7 @@ export function detailView(
       id: task.id,
       title: oneLine(task.title, 200) || task.id,
       project,
+      logSize: task.log.length + (task.logDropped ?? 0),
       archived: task.archived,
       live,
       inReview: live && task.lane === 'in_review',
