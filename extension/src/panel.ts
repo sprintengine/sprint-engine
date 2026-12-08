@@ -591,16 +591,21 @@ export function createBoardPanel(deps: BoardPanelDeps) {
 
   // --- Writing a viewer's view -------------------------------------------------
 
+  /** Whether a viewer is still subscribed; one that has left is written nothing more. */
+  const present = (viewerId: string): boolean => panel.viewers().some((viewer) => viewer.id === viewerId)
+
   const put = (viewerId: string, path: string, value: Value): void => {
+    if (!present(viewerId)) return
     const json = JSON.stringify(value)
+    if (told.get(viewerId)?.get(path) === json) return
+    panel.view(viewerId).write(path, value)
+    // Recorded only once it was written, so that a write that failed is sent again next time.
     let mine = told.get(viewerId)
-    if (mine?.get(path) === json) return
     if (!mine) {
       mine = new Map()
       told.set(viewerId, mine)
     }
     mine.set(path, json)
-    panel.view(viewerId).write(path, value)
   }
   const forget = (viewerId: string, path: string): void => {
     told.get(viewerId)?.delete(path)
@@ -620,6 +625,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
   const closeDrawer = (viewerId: string): void => {
     drawers.delete(viewerId)
     forget(viewerId, '/view/task')
+    if (!present(viewerId)) return
     const view = panel.view(viewerId)
     view.write('/view/drawer', false)
     view.write('/view/open', '')
@@ -684,9 +690,15 @@ export function createBoardPanel(deps: BoardPanelDeps) {
         // The model is still loading, and its load reads the board itself.
       }
     }
+    // One viewer that cannot be written to, or that leaves meanwhile, does not keep the others from being drawn.
     for (const viewer of panel.viewers()) {
-      put(viewer.id, '/view/counts', countsFor(state.rows, filterOf(viewer.id, viewer.workspaceId)))
-      await redraw(viewer.id, viewer.workspaceId)
+      if (!present(viewer.id)) continue
+      try {
+        put(viewer.id, '/view/counts', countsFor(state.rows, filterOf(viewer.id, viewer.workspaceId)))
+        await redraw(viewer.id, viewer.workspaceId)
+      } catch (error) {
+        deps.log(`Sprint Engine could not draw the board for one viewer: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
   }
 

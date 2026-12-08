@@ -468,6 +468,44 @@ test('a press that is sent twice is done once, and the second is refused with a 
   assert.equal(viewer.refusals.length, 3)
 })
 
+test('a viewer that cannot be written to does not stop the others, and is sent what it missed once it can be', async () => {
+  const { engine, owner, open, drawn, worker } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  const broken = await open()
+  const fine = await open()
+  const surface = worker.panel?.panel as { view: (id: string) => { write: (path: string, value: unknown) => void; remove: (path: string) => void } }
+  const view = surface.view.bind(surface)
+  let failing = true
+  surface.view = (id) => {
+    const writer = view(id)
+    if (id !== broken.viewerId) return writer
+    return {
+      write: (path, value) => {
+        if (failing) throw new Error('The connection dropped.')
+        writer.write(path, value)
+      },
+      remove: (path) => writer.remove(path),
+    }
+  }
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    await engine.add(ROOT, { title: 'B' }, owner)
+    await drawn(broken, fine)
+    // The viewer after the broken one is still drawn.
+    assert.equal(fine.read('/view/counts/triage'), 2)
+    assert.equal(broken.read('/view/counts/triage'), 1)
+    failing = false
+    await engine.add(SITE, { title: 'Elsewhere' }, owner)
+    await drawn(broken, fine)
+    // The counts of the app did not change since, but they were never sent, so they go now.
+    assert.equal(broken.read('/view/counts/triage'), 2)
+  } finally {
+    console.warn = warn
+    surface.view = view
+  }
+})
+
 test('a viewer that may only look is shown no control that changes the board', async () => {
   const { engine, owner, fake, drawn } = await board()
   await engine.add(ROOT, { title: 'A' }, owner)
