@@ -65,6 +65,7 @@ import {
   archivedView,
   type BoardState,
   type CardModel,
+  type Keep,
   countsFor,
   DETAIL_BUDGET,
   detailView,
@@ -111,7 +112,7 @@ function card(): SurfaceNode {
     cardId: id,
     title: bind('title'),
     description: bind('line'),
-    draggable: may,
+    draggable: both(may, bind('task')),
     visible: call('includes', { list: bind('in'), value: bind('/view/filter') }),
     selected: equals(id, bind('/view/open')),
     onPress: action('task.open', { context: { id } }),
@@ -124,7 +125,7 @@ function card(): SurfaceNode {
       RelativeTime({ at: bind('since'), format: bind('sinceFormat'), muted: true, visible: bind('hasSince') }),
       Menu({
         label: 'Actions for this task',
-        visible: may,
+        visible: both(may, bind('task')),
         children: [
           MenuItem({ label: 'Archive', onSelect: action('task.archive', { context: { id } }) }),
           MenuItem({ label: 'Delete…', tone: 'danger', onSelect: action('task.askDelete', { context: { id, title: bind('title') } }) }),
@@ -498,6 +499,8 @@ const isLane = (value: unknown): value is LaneId => typeof value === 'string' &&
 const HOUR = 3_600_000
 /** How long the same add or note from one viewer counts as a second press of the first. */
 const REPEAT_MS = 5_000
+/** How many of the tasks that a viewer just added or moved its lanes keep drawn. */
+const KEPT = 10
 
 export type BoardPanel = ReturnType<typeof createBoardPanel>
 
@@ -526,6 +529,26 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     if (recent.has(key)) return true
     recent.set(key, now)
     return false
+  }
+  /** The tasks that each viewer has just added or moved, the newest last, which its lanes draw even when they are cut. */
+  const kept = new Map<string, string[]>()
+  const keepFor = (viewerId: string, id: string): void => {
+    const ids = (kept.get(viewerId) ?? []).filter((each) => each !== id)
+    kept.set(viewerId, [...ids, id].slice(-KEPT))
+  }
+  /** For each filter of a room, the tasks that its viewers keep: what they just added or moved, and what their drawers show. */
+  const keepOf = (workspaceId: string | null): Keep => {
+    const keep = new Map<string, Set<string>>()
+    for (const viewer of panel.viewers(workspaceId)) {
+      const drawn = drawers.get(viewer.id)
+      const ids = [...(kept.get(viewer.id) ?? []), ...(drawn?.kind === 'task' ? [drawn.id] : [])]
+      if (ids.length === 0) continue
+      const filter = filterOf(viewer.id, workspaceId)
+      const set = keep.get(filter) ?? new Set<string>()
+      for (const id of ids) set.add(id)
+      keep.set(filter, set)
+    }
+    return keep
   }
   const forgetPress = (event: Event, what: string): void => {
     recent.delete(`${event.viewer.id}\n${what}`)
@@ -628,7 +651,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     state = await readBoard()
     const viewers = panel.viewers()
     const live = new Set(viewers.map((viewer) => viewer.id))
-    for (const map of [filters, drawers, told]) for (const id of [...map.keys()]) if (!live.has(id)) map.delete(id)
+    for (const map of [filters, drawers, told, kept]) for (const id of [...map.keys()]) if (!live.has(id)) map.delete(id)
     for (const workspaceId of [...rooms]) {
       const here = panel.viewers(workspaceId)
       if (here.length === 0 && panel.forget(workspaceId)) {
@@ -637,7 +660,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       }
       const wanted = [homeFilter(workspaceId), ...here.map((viewer) => filterOf(viewer.id, workspaceId))]
       try {
-        panel.model(workspaceId).replace(asJson(fittedModel(state, wanted)))
+        panel.model(workspaceId).replace(asJson(fittedModel(state, wanted, keepOf(workspaceId))))
       } catch {
         // The model is still loading, and its load reads the board itself.
       }
@@ -684,10 +707,11 @@ export function createBoardPanel(deps: BoardPanelDeps) {
    */
   const placeOf = (event: Event, id: string, lane: LaneId, beforeCardId: Value | undefined): Record<string, string | number> => {
     if (lane === 'done') return {}
-    if (typeof beforeCardId === 'string' && beforeCardId !== id) return { before: beforeCardId }
+    // The card that says how many tasks a cut lane hides is always its last, so a drop before it is a drop below the last task.
+    if (typeof beforeCardId === 'string' && beforeCardId !== id && !beforeCardId.startsWith('more:')) return { before: beforeCardId }
     const filter = filterOf(event.viewer.id, event.workspaceId)
     const cards = (event.model.read(`/lanes/${lane}`) ?? []) as unknown as CardModel[]
-    const drawn = cards.filter((card) => card.id !== id && card.in.includes(filter))
+    const drawn = cards.filter((card) => card.task && card.id !== id && card.in.includes(filter))
     const last = drawn.at(-1)
     // A lane that this viewer draws empty takes the card at its end.
     return last ? { after: last.id } : { index: state.rows.length }
@@ -724,6 +748,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const from = move.fromLaneId
       const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) })
       if (!done(answer, event)) return
+      keepFor(event.viewer.id, id)
       await publish()
     },
 
@@ -736,6 +761,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const answer = await owner.run('task.add', { title, ...(feature ? { feature } : {}) }, project ? { project } : {})
       if (!answer.ok) forgetPress(event, press)
       if (!done(answer, event)) return
+      keepFor(event.viewer.id, answer.result.id)
       event.view.remove('/view/draft')
       await publish()
     },
@@ -752,6 +778,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     },
 
     async 'task.open'(event) {
+      // The card that says how many tasks a lane hides opens nothing.
+      if (textOf(event.context.id).startsWith('more:')) return
       const answer = await owner.run('task.detail', { id: event.context.id })
       if (!done(answer, event)) return
       const drawn: Drawn = { kind: 'task', id: answer.result.task.id }
@@ -978,7 +1006,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
             () => {},
           )
       })
-      return asJson(fittedModel(state, wanted))
+      return asJson(fittedModel(state, wanted, keepOf(workspaceId)))
     },
     view(opening) {
       const filter = homeFilter(opening.workspaceId)

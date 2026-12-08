@@ -24,14 +24,28 @@ async function board() {
   return { ...made, open, drawn }
 }
 
-/** The titles of the cards that a viewer draws in a lane. */
+/** The sentence that a viewer's lane ends with when it is cut, or null. */
+function moreIn(viewer: OpenedSurface, lane: string): string | null {
+  let found: string | null = null
+  const visit = (node: unknown, inLane: boolean) => {
+    if (!node || typeof node !== 'object') return
+    const { type, props, children } = node as { type: string; props: Record<string, unknown>; children: unknown[] }
+    const here = type === 'Lane' ? props.id === lane : inLane
+    if (here && type === 'BoardCard' && String(props.id).startsWith('more:')) found = String(props.title)
+    for (const child of children ?? []) visit(child, here)
+  }
+  visit(viewer.tree(), false)
+  return found
+}
+
+/** The titles of the tasks that a viewer draws in a lane. */
 function cardsIn(viewer: OpenedSurface, lane: string): string[] {
   const titles: string[] = []
   const visit = (node: unknown, inLane: boolean) => {
     if (!node || typeof node !== 'object') return
     const { type, props, children } = node as { type: string; props: Record<string, unknown>; children: unknown[] }
     const here = type === 'Lane' ? props.id === lane : inLane
-    if (here && type === 'BoardCard') titles.push(String(props.title))
+    if (here && type === 'BoardCard' && !String(props.id).startsWith('more:')) titles.push(String(props.title))
     for (const child of children ?? []) visit(child, here)
   }
   visit(viewer.tree(), false)
@@ -251,6 +265,9 @@ test('a card dropped below the last card that a viewer draws in a full lane goes
   assert.deepEqual(viewer.refusals, [])
   const ready = (await engine.list({ lane: 'ready' })).map((row) => row.title)
   assert.equal(ready[ready.indexOf(shown.at(-1) as string) + 1], 'Dropped')
+  // The viewer that dropped it still draws it, at the bottom of what it draws.
+  assert.equal(cardsIn(viewer, 'ready').at(-1), 'Dropped')
+  assert.equal(cardsIn(viewer, 'ready').length, 50)
   assert.equal(ready.filter((title) => title.startsWith('App')).length, 60)
   clean(viewer)
 })
@@ -277,6 +294,40 @@ test('the shared model holds at most 300 cards, whatever filters its viewers use
   for (const filter of ['*', projectFilter(ROOT), projectFilter(SITE)]) assert.ok(model.lanes.ready.filter((card) => card.in.includes(filter)).length >= 20)
 })
 
+test('a cut lane says how many tasks it hides, and draws a task that its viewer just added or has open', async () => {
+  const { engine, owner, open, drawn } = await board()
+  for (let i = 1; i <= 60; i += 1) await engine.add(ROOT, { title: `Task ${i}` }, owner)
+  const viewer = await open()
+  const other = await open()
+  assert.equal(cardsIn(viewer, 'triage').length, 50)
+  assert.equal(moreIn(viewer, 'triage'), '10 more tasks are not shown.')
+  assert.equal(moreIn(viewer, 'ready'), null)
+
+  await viewer.type({ label: 'Add a task' }, 'Brand new', { submit: true })
+  await drawn(viewer, other)
+  assert.deepEqual(viewer.refusals, [])
+  assert.equal(cardsIn(viewer, 'triage').at(-1), 'Brand new')
+  assert.equal(cardsIn(viewer, 'triage').length, 50)
+  assert.equal(moreIn(viewer, 'triage'), '11 more tasks are not shown.')
+  assert.equal(viewer.read('/view/counts/triage'), 61)
+
+  // A task open in a drawer stays drawn when it is moved below the cut.
+  await other.press({ type: 'BoardCard', label: 'Task 1' })
+  await engine.move('t1', 'triage', 1000, owner)
+  await drawn(viewer, other)
+  assert.equal(cardsIn(other, 'triage').at(-1), 'Task 1')
+  assert.equal(cardsIn(other, 'triage').length, 50)
+
+  // The sentence is not a task: it cannot be moved, archived or opened.
+  const more = viewer.find({ type: 'BoardCard', label: '11 more tasks are not shown.' })
+  assert.equal(more?.props.draggable, false)
+  await viewer.press({ type: 'BoardCard', label: '11 more tasks are not shown.' })
+  await drawn(viewer)
+  assert.deepEqual(viewer.refusals, [])
+  assert.equal(viewer.read('/view/drawer'), false)
+  clean(viewer, other)
+})
+
 test('a model holds only the filters that its viewers use, so one project keeps its full lanes', () => {
   const lanes = ['triage', 'ready', 'in_progress', 'in_review'] as const
   const THIRD = '/Users/dev/projects/docs'
@@ -295,7 +346,7 @@ test('a model holds only the filters that its viewers use, so one project keeps 
   const state = { rows, features: [], projects: [ROOT, SITE, THIRD], settings: { pickUpReady: false, maxAgents: 3 }, working: new Set<string>(), now: 0 }
   const model = fittedModel(state, [projectFilter(ROOT)])
   for (const lane of lanes) {
-    assert.equal(model.lanes[lane].length, 50)
+    assert.equal(model.lanes[lane].filter((card) => card.task).length, 50)
     assert.ok(model.lanes[lane].every((card) => card.in.join() === projectFilter(ROOT)))
   }
   // The list of filters still offers every project.

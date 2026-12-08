@@ -50,6 +50,8 @@ export function folderName(project: string): string {
 /** One card, as the shared model holds it. Every optional mark has a flag, so a hidden mark needs no value. */
 export type CardModel = {
   id: string
+  /** False for the last card of a cut lane, which only says how many tasks it hides. */
+  task: boolean
   title: string
   line?: string
   /** The filters that draw this card. */
@@ -191,6 +193,7 @@ export function projectOfFilter(filter: string, state: Pick<BoardState, 'rows' |
 function cardOf(row: TaskRow, filters: string[], state: BoardState, featureNames: ReadonlyMap<string, string>, locale: string): CardModel {
   const card: CardModel = {
     id: row.id,
+    task: true,
     title: cardTitle(row),
     in: filters,
     hasAgent: false,
@@ -232,6 +235,37 @@ function cardOf(row: TaskRow, filters: string[], state: BoardState, featureNames
   return card
 }
 
+/** For each filter, the tasks that one of its viewers has just added or moved, or has open in its drawer. */
+export type Keep = ReadonlyMap<string, ReadonlySet<string>>
+
+/**
+ * The first `cap` of a filter's tasks in a lane, with the tasks that its
+ * viewers keep among them in place of the last of the others. A task that a
+ * viewer has just added to a full lane is drawn rather than cut, and the lane
+ * still holds no more than its cap.
+ */
+function drawnWithin(rows: readonly TaskRow[], cap: number, kept: ReadonlySet<string> | undefined): TaskRow[] {
+  if (rows.length <= cap || !kept || kept.size === 0) return rows.slice(0, cap)
+  const mine = rows.filter((row) => kept.has(row.id)).slice(0, cap)
+  const chosen = new Set([...rows.filter((row) => !kept.has(row.id)).slice(0, cap - mine.length), ...mine])
+  return rows.filter((row) => chosen.has(row)).slice(0, cap)
+}
+
+/** The sentence for the tasks that a cut lane hides from one filter. */
+export function hiddenWords(hidden: number): string {
+  return `${hidden} more ${hidden === 1 ? 'task is' : 'tasks are'} not shown.`
+}
+
+/**
+ * The last card of a lane that is cut for a filter, which says how many tasks
+ * it hides. It stands in the lane's list because a Lane draws its cards from
+ * one template, and holds nothing beside it, so there is no foot to put it in.
+ * It cannot be moved, pressed to open or archived.
+ */
+function moreCard(id: string, hidden: number, filter: string): CardModel {
+  return { id, task: false, title: hiddenWords(hidden), in: [filter], hasAgent: false, working: false, hasPullRequest: false, hasText: false, mockup: false, hasSince: false }
+}
+
 /** How many cards each lane holds for one filter. Halved, the model fits a board whose cards are all long. */
 export type Caps = { lane: number; done: number }
 export const FULL_CAPS: Caps = { lane: LANE_SHOWN, done: DONE_SHOWN }
@@ -243,7 +277,7 @@ export const FULL_CAPS: Caps = { lane: LANE_SHOWN, done: DONE_SHOWN }
  * project's cards at full length. A viewer that chooses another filter is
  * sent the model again with that filter in it before its view changes.
  */
-export function boardModel(state: BoardState, filters: Iterable<string>, caps: Caps = FULL_CAPS, locale = 'en'): BoardModel {
+export function boardModel(state: BoardState, filters: Iterable<string>, caps: Caps = FULL_CAPS, locale = 'en', keep: Keep = new Map()): BoardModel {
   const wanted = [...new Set(filters)]
   const featureNames = new Map(state.features.map((feature) => [feature.id, feature.name]))
   const lanes = {} as Record<Lane, CardModel[]>
@@ -251,12 +285,17 @@ export function boardModel(state: BoardState, filters: Iterable<string>, caps: C
     const rows = laneRows(state.rows, lane)
     const cap = lane === 'done' ? caps.done : caps.lane
     const drawnFor = new Map<string, string[]>()
-    for (const filter of wanted) {
-      for (const row of rows.filter((each) => filterHolds(filter, each)).slice(0, cap)) {
-        drawnFor.set(row.id, [...(drawnFor.get(row.id) ?? []), filter])
-      }
+    const more: CardModel[] = []
+    for (const [i, filter] of wanted.entries()) {
+      const held = rows.filter((each) => filterHolds(filter, each))
+      for (const row of drawnWithin(held, cap, keep.get(filter))) drawnFor.set(row.id, [...(drawnFor.get(row.id) ?? []), filter])
+      const hidden = held.length - Math.min(held.length, cap)
+      if (hidden > 0) more.push(moreCard(`more:${lane}:${i}`, hidden, filter))
     }
-    lanes[lane] = rows.filter((row) => drawnFor.has(row.id)).map((row) => cardOf(row, drawnFor.get(row.id) ?? [], state, featureNames, locale))
+    lanes[lane] = [
+      ...rows.filter((row) => drawnFor.has(row.id)).map((row) => cardOf(row, drawnFor.get(row.id) ?? [], state, featureNames, locale)),
+      ...more,
+    ]
   }
   const live = state.rows.filter(isLive)
   const { cli, model, pickUpReady, maxAgents } = state.settings
@@ -294,13 +333,13 @@ const cardCount = (model: BoardModel): number => LANES.reduce((total, lane) => t
  * lane are halved until it fits. Several filters with many tasks each, or long
  * titles and notes on very many cards, are what can fill it.
  */
-export function fittedModel(state: BoardState, filters: Iterable<string>, locale = 'en'): BoardModel {
+export function fittedModel(state: BoardState, filters: Iterable<string>, keep: Keep = new Map(), locale = 'en'): BoardModel {
   const wanted = [...filters]
   let caps = FULL_CAPS
-  let model = boardModel(state, wanted, caps, locale)
+  let model = boardModel(state, wanted, caps, locale, keep)
   while ((sizeOf(model) > MODEL_BUDGET || cardCount(model) > MODEL_CARDS) && caps.lane > 1) {
     caps = { lane: Math.max(1, Math.floor(caps.lane / 2)), done: Math.max(1, Math.floor(caps.done / 2)) }
-    model = boardModel(state, wanted, caps, locale)
+    model = boardModel(state, wanted, caps, locale, keep)
   }
   return model
 }
