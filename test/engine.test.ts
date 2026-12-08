@@ -102,6 +102,22 @@ test('moves keep the order the owner chose', async () => {
   assert.deepEqual(ready.map((row) => row.title), ['A', 'B'])
 })
 
+test('a move that names a card is placed by that card when the board is changed, and goes last once that card has left', async () => {
+  const { engine } = setup()
+  for (const title of ['A', 'B', 'C']) await engine.add(ROOT, { title }, { kind: 'owner' })
+  // The person drops C before B; meanwhile a new card lands at the top. By its place, C would land before A.
+  await engine.add(ROOT, { title: 'D' }, { kind: 'owner' })
+  await engine.move('t4', 'triage', 0, { kind: 'owner' })
+  await engine.move('t3', 'triage', { before: 't2' }, { kind: 'owner' })
+  assert.deepEqual((await engine.list()).map((row) => row.title), ['D', 'A', 'C', 'B'])
+  await engine.move('t4', 'triage', { after: 't1' }, { kind: 'owner' })
+  assert.deepEqual((await engine.list()).map((row) => row.title), ['A', 'D', 'C', 'B'])
+  // B has left the lane, so a drop before it goes to the end.
+  await engine.move('t2', 'ready', 0, { kind: 'owner' })
+  await engine.move('t1', 'triage', { before: 't2' }, { kind: 'owner' })
+  assert.deepEqual((await engine.list({ lane: 'triage' })).map((row) => row.title), ['D', 'C', 'A'])
+})
+
 test('orders are spread out again when midpoints run out', async () => {
   const { engine } = setup()
   for (const title of ['A', 'B', 'C']) await engine.add(ROOT, { title }, { kind: 'owner' })

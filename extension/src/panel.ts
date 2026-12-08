@@ -673,6 +673,17 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     return false
   }
 
+  /**
+   * Where a card that a viewer dropped goes: before the card that it was
+   * dropped in front of, which the worker finds under the board's lock, else
+   * at the end. Done keeps the newest first, so a place there means nothing.
+   */
+  const placeOf = (id: string, lane: LaneId, beforeCardId: Value | undefined): Record<string, string | number> => {
+    if (lane === 'done') return {}
+    if (typeof beforeCardId === 'string' && beforeCardId !== id) return { before: beforeCardId }
+    return { index: state.rows.length }
+  }
+
   /** The project and feature that a viewer adds to: the one it shows, else its own workspace's project. */
   const addingTo = (event: Event): { project?: string; feature?: string } => {
     const filter = filterOf(event.viewer.id, event.workspaceId)
@@ -699,18 +710,10 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const id = textOf(move.cardId)
       const to = move.toLaneId
       if (!isLane(to)) return event.edit.refuse('That lane is not on the board.')
-      const rows = (await engine.readIndex()).rows
-      const row = rows.find((each) => each.id === id)
+      const row = (await engine.readIndex()).rows.find((each) => each.id === id)
       if (!row || row.archived) return event.edit.refuse(`Task ${id} is no longer on the board, so it was not moved.`)
-      // Done keeps the newest first, so a place there means nothing.
-      let index: number | undefined
-      if (to !== 'done') {
-        const others = rows.filter((each) => each.lane === to && each.id !== id && !each.archived).sort((a, b) => a.order - b.order)
-        const before = typeof move.beforeCardId === 'string' ? others.findIndex((each) => each.id === move.beforeCardId) : -1
-        index = before < 0 ? others.length : before
-      }
       const from = move.fromLaneId
-      const answer = await owner.run('task.move', { id, lane: to, ...(index === undefined ? {} : { index }), ...(isLane(from) ? { from } : {}) })
+      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) })
       if (!done(answer, event)) return
       await publish()
     },

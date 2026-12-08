@@ -161,13 +161,17 @@ export function createOwner(deps: OwnerDeps) {
     // that the owner saw the task in, for a move that only makes sense from
     // there: it is refused when the task has left it.
     'task.move': {
-      allowed: ['id', 'lane', 'index', 'from'],
+      allowed: ['id', 'lane', 'index', 'before', 'after', 'from'],
       async run(input) {
         const lane = read.lane(input, 'lane')
         if (!lane) throw new read.InputError('"lane" is required.')
         const index = read.integer(input, 'index', 0, 100_000)
+        const before = read.taskId(input, 'before', false)
+        const after = read.taskId(input, 'after', false)
         const from = read.lane(input, 'from')
-        return engine.move(id(input), lane as Lane, index, owner, from)
+        // A place that names a card is found under the board's lock, where no other change can move that card first.
+        const at = before !== undefined ? { before } : after !== undefined ? { after } : index
+        return engine.move(id(input), lane as Lane, at, owner, from)
       },
     },
 

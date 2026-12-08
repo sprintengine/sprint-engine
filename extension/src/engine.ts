@@ -162,6 +162,24 @@ export function launchIsActive(row: Pick<TaskRow, 'launch'>): boolean {
 
 export type Engine = ReturnType<typeof createEngine>
 
+/**
+ * Where a moved task goes in its lane: a place (0 is the top), or just before
+ * or just after another task. A task that is named but has left the lane puts
+ * the moved one at the end.
+ */
+export type Place = number | { before: string } | { after: string }
+
+/** The place among `ids` (in the lane's order, without the moved task) that `at` names. */
+export function placeIn(ids: readonly string[], at: Place): number {
+  if (typeof at === 'number') return at
+  if ('before' in at) {
+    const found = ids.indexOf(at.before)
+    return found < 0 ? ids.length : found
+  }
+  const found = ids.indexOf(at.after)
+  return found < 0 ? ids.length : found + 1
+}
+
 export function createEngine(deps: EngineDeps) {
   const keyed: KeyedLock = createKeyedLock()
   const lock = <T>(work: () => Promise<T>): Promise<T> => keyed(BOARD, work)
@@ -354,7 +372,7 @@ export function createEngine(deps: EngineDeps) {
     if (to !== 'in_progress') delete task.limitStop
   }
 
-  const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
+  const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: Place): void => {
     const from = task.lane
     leaveLane(task, lane)
     if (from !== lane) task.laneSince = deps.now()
@@ -365,9 +383,14 @@ export function createEngine(deps: EngineDeps) {
     }
     const others = index.rows
       .filter((row) => row.lane === lane && row.id !== task.id && !row.archived)
-      .map((row) => row.order)
-      .sort((a, b) => a - b)
-    task.order = orderAt(others, at)
+      .sort((a, b) => a.order - b.order)
+    task.order = orderAt(
+      others.map((row) => row.order),
+      placeIn(
+        others.map((row) => row.id),
+        at,
+      ),
+    )
   }
 
   // Spreads a lane's orders out again once midpoints stop separating them.
@@ -505,8 +528,11 @@ export function createEngine(deps: EngineDeps) {
      * A move that only makes sense from one lane, such as Done for a task in
      * review, names that lane in `from`, and is refused when the task has
      * left it or was archived since the person saw it.
+     *
+     * A place that names a card is found under the board's lock, so another
+     * move, take or add that lands first does not put the card one place off.
      */
-    async move(id: string, lane: Lane, at: number | undefined, actor: Actor, from?: Lane) {
+    async move(id: string, lane: Lane, at: Place | undefined, actor: Actor, from?: Lane) {
       return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (from !== undefined) stillIn(task, from, 'moved')
