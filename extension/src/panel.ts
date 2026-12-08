@@ -548,6 +548,16 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     recent.delete(`${event.viewer.id}\n${event.revision}\n${what}`)
     recent.delete(`${event.viewer.id}\n${what}`)
   }
+  /** Runs a press that `again` let through, and forgets it unless it was done, even when the operation throws, so that it may be tried again. */
+  const pressed = async <R>(event: Event, what: string, run: () => Promise<OwnerAnswer<R>>): Promise<OwnerAnswer<R>> => {
+    let answer: OwnerAnswer<R> | undefined
+    try {
+      answer = await run()
+      return answer
+    } finally {
+      if (!answer?.ok) forgetPress(event, what)
+    }
+  }
   /** The tasks that each viewer has just added or moved, the newest last, which its lanes draw even when they are cut. */
   const kept = new Map<string, string[]>()
   const keepFor = (viewerId: string, id: string): void => {
@@ -881,8 +891,13 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const row = (await engine.readIndex()).rows.find((each) => each.id === id)
       if (!row || row.archived) return event.edit.refuse(`Task ${id} is no longer on the board, so it was not moved.`)
       const from = move.fromLaneId
-      const guard = await chatGuard(event, { kind: 'move', to })
-      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) }, guarded(guard))
+      const rights = await chatGuard(event, { kind: 'move', to })
+      // Another viewer may archive the task meanwhile, so that is checked again under the lock.
+      const guard: Guard = (task) => {
+        if (task.archived) throw new OpError('conflict', `Task ${task.id} is archived now, so it was not moved.`)
+        rights?.(task)
+      }
+      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) }, { guard })
       if (!done(answer, event)) return
       keepFor(event.viewer.id, id)
       await publish()
@@ -894,8 +909,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const { project, feature } = addingTo(event)
       const press = `add\n${project ?? ''}\n${title}`
       if (again(event, press)) return event.edit.refuse(`“${title}” was just added.`)
-      const answer = await owner.run('task.add', { title, ...(feature ? { feature } : {}) }, project ? { project } : {})
-      if (!answer.ok) forgetPress(event, press)
+      const answer = await pressed(event, press, () => owner.run('task.add', { title, ...(feature ? { feature } : {}) }, project ? { project } : {}))
       if (!done(answer, event)) return
       keepFor(event.viewer.id, answer.result.id)
       event.view.remove('/view/draft')
@@ -1002,8 +1016,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       // The log that the viewer saw tells a second real note from the same press sent twice.
       const press = `note\n${textOf(event.context.id)}\n${String(event.context.seen ?? '')}\n${text}`
       if (again(event, press)) return event.edit.refuse('That note was just added.')
-      const answer = await owner.run('task.note', { id: event.context.id, text })
-      if (!answer.ok) forgetPress(event, press)
+      const answer = await pressed(event, press, () => owner.run('task.note', { id: event.context.id, text }))
       if (!done(answer, event)) return
       event.view.remove('/view/note')
       await publish()

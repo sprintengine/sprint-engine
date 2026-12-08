@@ -500,6 +500,37 @@ test('a press that is sent twice is done once, and the second is refused with a 
   assert.equal(viewer.refusals.length, 3)
 })
 
+test('a press whose operation throws can be pressed again, and a move checks again under the lock that its task is still on the board', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  const viewer = await open()
+  const add = engine.add
+  engine.add = async () => {
+    throw new Error('The disk is full.')
+  }
+  await viewer.type({ label: 'Add a task' }, 'Again', { submit: true }).catch(() => {})
+  await viewer.settled()
+  engine.add = add
+  // The same press at the same revision is not taken for a second press of the first, which failed.
+  await viewer.submit({ label: 'Add a task' })
+  await drawn(viewer)
+  assert.equal((await engine.list()).filter((row) => row.title === 'Again').length, 1)
+  assert.ok(viewer.refusals.every((refusal) => !/was just added/.test(refusal.sentence)))
+
+  // Another viewer archives the task after this move read the board, and before it took the lock.
+  const readIndex = engine.readIndex
+  engine.readIndex = async () => {
+    const index = await readIndex()
+    await engine.archive('t1', true, owner)
+    return index
+  }
+  await viewer.move({ type: 'BoardCard', label: 'A' }, { toLaneId: 'ready', index: 0 })
+  engine.readIndex = readIndex
+  await drawn(viewer)
+  assert.match(viewer.refusals.at(-1)?.sentence ?? '', /Task t1 is archived now, so it was not moved\./)
+  assert.equal((await engine.get('t1')).lane, 'triage')
+})
+
 test('a viewer that cannot be written to does not stop the others, and is sent what it missed once it can be', async () => {
   const { engine, owner, open, drawn, worker } = await board()
   await engine.add(ROOT, { title: 'A' }, owner)

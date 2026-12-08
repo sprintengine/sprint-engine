@@ -203,12 +203,15 @@ export function createOwner(deps: OwnerDeps) {
         const deadline = new Promise<void>((resolve) => {
           timer = setTimeout(resolve, STOP_WAIT_MS)
         })
-        await Promise.race([launcher.beforeTake(taskId), deadline])
-        if (task.stopping?.length) {
-          launcher.pump()
-          await Promise.race([launcher.settled(), deadline])
+        try {
+          await Promise.race([launcher.beforeTake(taskId), deadline])
+          if (task.stopping?.length) {
+            launcher.pump()
+            await Promise.race([launcher.settled(), deadline])
+          }
+        } finally {
+          clearTimeout(timer)
         }
-        clearTimeout(timer)
         const deleted = await engine.deleteArchived(taskId)
         deps.changed()
         return deleted
