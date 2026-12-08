@@ -612,7 +612,14 @@ test('a viewer that may only look is shown no control that changes the board', a
   assert.ok(owning.find({ type: 'Input', label: 'Add a task' }))
   assert.equal(looking.find({ type: 'BoardCard', label: 'A' })?.props.draggable, false)
   assert.equal(looking.find({ type: 'Switch' })?.props.disabled, true)
+  assert.equal(looking.find({ type: 'IconButton', label: 'Archived tasks' }), null)
+  assert.ok(owning.find({ type: 'IconButton', label: 'Archived tasks' }))
   await assert.rejects(looking.move({ type: 'BoardCard', label: 'A' }, { toLaneId: 'ready', index: 0 }))
+  // A card's press cannot be bound to the viewer's rights, so BuildDog refuses it with its own sentence.
+  await looking.press({ type: 'BoardCard', label: 'A' })
+  await drawn(looking)
+  assert.deepEqual(looking.refusals.map((refusal) => refusal.sentence), ['Phone may look at this panel but not change it.'])
+  assert.equal(looking.read('/view/drawer'), false)
   clean(looking, owning)
 })
 

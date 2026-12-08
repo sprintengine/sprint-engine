@@ -200,7 +200,8 @@ const header = Row({
           disabled: call('or', { values: [not(bind('/settings/hasCli')), not(may), not(bind('/view/canStart'))] }),
           onChange: action('settings.pickUp'),
         }),
-        IconButton({ icon: 'lifecycle-archived', label: 'Archived tasks', variant: 'ghost', onPress: action('archive.open') }),
+        // BuildDog refuses every action of a viewer that may only look, opening the archive too.
+        IconButton({ icon: 'lifecycle-archived', label: 'Archived tasks', variant: 'ghost', visible: may, onPress: action('archive.open') }),
       ],
     }),
   ],
