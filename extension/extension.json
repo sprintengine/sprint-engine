@@ -154,7 +154,7 @@
       },
       {
         "name": "sprint_note",
-        "description": "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short.",
+        "description": "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short. Only a task of this chat's own project takes a note.",
         "access": "operate",
         "inputSchema": {
           "type": "object",
@@ -177,7 +177,7 @@
       },
       {
         "name": "sprint_link",
-        "description": "Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges.",
+        "description": "Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges. Only a task of this chat's own project takes a link.",
         "access": "operate",
         "inputSchema": {
           "type": "object",

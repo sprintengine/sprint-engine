@@ -83,9 +83,12 @@ test('one board holds every project: each chat lists and takes its own project\'
   await call('sprint_add', { title: 'Other work', feature: 'Search' }, chat('agent-c', 'ws-other'))
   assert.match(textOf(await call('sprint_list', {})), /^t1 \[Triage\] App work; feature Search$/)
   assert.match(textOf(await call('sprint_list', {}, chat('agent-c', 'ws-other'))), /^t2 \[Triage\] Other work; feature Search$/)
-  // Ids are unique on the board, so a chat reads and notes on any task by its id.
+  // Ids are unique on the board, so a chat reads any task by its id, but notes and links only on its own project's tasks.
   assert.match(textOf(await call('sprint_get', { id: 't2' })), /# t2 Other work/)
-  assert.equal((await call('sprint_note', { id: 't2', text: 'Seen from the app.' })).isError, undefined)
+  refused(await call('sprint_note', { id: 't2', text: 'Seen from the app.' }), /^Task t2 belongs to another project, so this chat may not add a note to it\. sprint_get still reads it\.$/)
+  refused(await call('sprint_link', { id: 't2', kind: 'other', url: 'https://example.com' }), /may not add a link to it/)
+  assert.equal((await call('sprint_note', { id: 't2', text: 'Seen in its own project.' }, chat('agent-c', 'ws-other'))).isError, undefined)
+  assert.equal((await call('sprint_note', { id: 't1', text: 'Seen from the app.' })).isError, undefined)
   // Each project has its own feature of the same name.
   const index = fake.services.storage.peek('index') as { features: Array<{ id: string; project: string; name: string }> }
   assert.deepEqual(

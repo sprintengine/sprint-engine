@@ -94,7 +94,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'sprint_note',
     description:
-      "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short.",
+      "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short. Only a task of this chat's own project takes a note.",
     access: 'operate',
     inputSchema: {
       type: 'object',
@@ -106,7 +106,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'sprint_link',
     description:
-      'Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges.',
+      'Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges. Only a task of this chat\'s own project takes a link.',
     access: 'operate',
     inputSchema: {
       type: 'object',
@@ -215,6 +215,18 @@ export function renderTask(task: Task, caller: Caller, featureName?: string): st
 export function createTools(deps: ToolDeps): McpToolRegistration[] {
   const { engine, projects } = deps
 
+  /**
+   * Refuses a change to a task of another project. A chat reads any task by
+   * its id, but notes and links only on its own project's tasks, so a chat
+   * that names the wrong id does not write into another project's work.
+   */
+  const ownProject = async (id: string, caller: Caller, what: string): Promise<void> => {
+    const task = await engine.get(id)
+    const project = await projects.projectForCall(caller.workspaceId)
+    if (task.project === project) return
+    throw new OpError('not_allowed', `Task ${task.id} belongs to another project, so this chat may not ${what} it. sprint_get still reads it.`)
+  }
+
   const featureNames = async (project?: string): Promise<Map<string, string>> => {
     const index = await engine.readIndex()
     return new Map(index.features.filter((feature) => project === undefined || feature.project === project).map((feature) => [feature.id, feature.name]))
@@ -303,6 +315,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const input = read.fields(args, ['id', 'text'])
       const id = read.taskId(input) as string
       const text = read.text(input, 'text', { max: LIMITS.note, required: true }) as string
+      await ownProject(id, caller, 'add a note to')
       const task = await engine.note(id, text.trim(), { kind: 'agent', caller })
       return ok(`Noted on ${task.id}.`, { id: task.id, notes: task.log.length })
     },
@@ -313,6 +326,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const kind = read.linkKind(input.kind, 'kind')
       const url = read.linkAddress(kind, input.url, 'url')
       const title = read.text(input, 'title', { max: LIMITS.linkTitle, oneLine: true })
+      await ownProject(id, caller, 'add a link to')
       const task = await engine.link(id, { kind, url, ...(title ? { title } : {}) }, { kind: 'agent', caller })
       const after = kind === 'pull_request' ? ' The task moves to Done by itself when it merges.' : ''
       return ok(`Linked to ${task.id}.${after}`, { id: task.id, links: task.links.length })

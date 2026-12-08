@@ -47,11 +47,11 @@ project it means, and the chat that takes a task is recorded as its holder.
 | Tool | What it is for |
 | --- | --- |
 | `sprint_list` | Lists the tasks of the project that the calling chat works in, as short rows: id, title, lane, feature, holder and any question for you. It never returns bodies, so it is cheap. It takes `lane`, `feature`, `text` and `includeDone`, all optional. Done is left out unless asked for. |
-| `sprint_get` | Reads one task in full, with its body, links and log. It takes `id`. |
+| `sprint_get` | Reads one task in full, with its body, links and log. It takes `id`. A chat may read a task of any project. |
 | `sprint_add` | Records a task. It takes `title`, and optionally `body`, `feature`, `lane` and `links`. An agent adds to Triage, or to In progress when it is doing the work itself, and then its chat holds the task. Agents cannot add to Ready. |
 | `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the project's next Ready task in your order. A chat cannot take another project's task. Taking is atomic: two agents can never hold one task. |
-| `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. |
-| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. It is refused on a task that another chat holds. Addresses of the app's own chats are refused, because the holder is recorded from the call. |
+| `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. It is refused on another project's task. |
+| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. It is refused on a task that another chat holds, and on another project's task. Addresses of the app's own chats are refused, because the holder is recorded from the call. |
 | `sprint_review` | Moves a task to In review with a one-line question for you. It takes `id` and `request`. Only the chat that holds the task can do this. |
 
 Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.
