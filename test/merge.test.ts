@@ -26,74 +26,74 @@ test('a merged pull request moves its task to Done and logs it', async () => {
   const { engine, owner, settled, pullRequests } = await setup()
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await engine.take(ROOT, 't1', { verified: true, workspaceId: 'ws-app', agentId: 'agent-x' }, { ownChat: false })
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
+  await engine.link('t1', { kind: 'pull_request', url: PR }, owner)
   await engine.add(ROOT, { title: 'Unrelated', lane: 'ready' }, owner)
 
   pullRequests.merge(`${PR}/files`)
   await settled()
 
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.lane, 'done')
   assert.equal(task.holder?.agentId, 'agent-x', 'Done keeps who did the work')
   assert.match(task.log.at(-1)?.text ?? '', /Its pull request merged/)
-  assert.equal((await engine.get(ROOT, 't2')).lane, 'ready')
+  assert.equal((await engine.get('t2')).lane, 'ready')
 })
 
 test('a merge reaches a task in review, and is ignored for a task already Done', async () => {
   const { engine, owner, settled, pullRequests } = await setup()
   await engine.add(ROOT, { title: 'A' }, owner)
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
-  await engine.review(ROOT, 't1', 'Ship it?', owner)
+  await engine.link('t1', { kind: 'pull_request', url: PR }, owner)
+  await engine.review('t1', 'Ship it?', owner)
   pullRequests.merge(PR)
   await settled()
-  const done = await engine.get(ROOT, 't1')
+  const done = await engine.get('t1')
   assert.equal(done.lane, 'done')
   assert.equal(done.review, undefined)
   const notes = done.log.length
   pullRequests.merge(PR)
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).log.length, notes)
+  assert.equal((await engine.get('t1')).log.length, notes)
 })
 
 test('a task the owner moved out of Done after its merge stays where the owner put it', async () => {
   const { engine, owner, settled, pullRequests } = await setup()
   await engine.add(ROOT, { title: 'A' }, owner)
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
+  await engine.link('t1', { kind: 'pull_request', url: PR }, owner)
   pullRequests.merge(PR)
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get('t1')).lane, 'done')
 
-  await engine.move(ROOT, 't1', 'in_progress', 0, owner)
+  await engine.move('t1', 'in_progress', 0, owner)
   // The app reports the same merge again, as it may after a restart.
   pullRequests.merge(PR)
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.equal((await engine.get('t1')).lane, 'in_progress')
 
   // Another pull request on the same task still moves it when it merges.
   const next = 'https://github.com/owner/repo/pull/43'
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: next }, owner)
+  await engine.link('t1', { kind: 'pull_request', url: next }, owner)
   pullRequests.merge(next)
   await settled()
-  const done = await engine.get(ROOT, 't1')
+  const done = await engine.get('t1')
   assert.equal(done.lane, 'done')
   assert.deepEqual(done.merged, [PR, next])
 })
 
 test('the next task starts once the chat whose pull request merged stops working', async () => {
   const { engine, owner, settled, pullRequests, chats, fake } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 1 })
+  await engine.setSettings({ pickUpReady: true, maxAgents: 1 })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await engine.add(ROOT, { title: 'B', lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 1)
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
+  await engine.link('t1', { kind: 'pull_request', url: PR }, owner)
   // The chat is still working when the pull request merges; its place frees
   // only when it stops working, which the chats' watch then reports.
   const chat = chats()[0]?.summary
   assert.ok(chat)
   pullRequests.merge(PR)
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get('t1')).lane, 'done')
   assert.equal(chats().length, 1)
   fake.services.conversations.setStatus(chat, 'ready')
   await settled()
@@ -103,13 +103,13 @@ test('the next task starts once the chat whose pull request merged stops working
 test('after a restart, open pull requests are watched again, and a merge while the app was closed is caught up', async () => {
   const first = await setup()
   await first.engine.add(ROOT, { title: 'Merged while closed' }, first.owner)
-  await first.engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, first.owner)
+  await first.engine.link('t1', { kind: 'pull_request', url: PR }, first.owner)
   const open = 'https://github.com/owner/repo/pull/43'
   await first.engine.add(ROOT, { title: 'Still open' }, first.owner)
-  await first.engine.link(ROOT, 't2', { kind: 'pull_request', url: open }, first.owner)
+  await first.engine.link('t2', { kind: 'pull_request', url: open }, first.owner)
   await first.engine.add(ROOT, { title: 'Done already' }, first.owner)
-  await first.engine.link(ROOT, 't3', { kind: 'pull_request', url: 'https://github.com/owner/repo/pull/44' }, first.owner)
-  await first.engine.move(ROOT, 't3', 'done', undefined, first.owner)
+  await first.engine.link('t3', { kind: 'pull_request', url: 'https://github.com/owner/repo/pull/44' }, first.owner)
+  await first.engine.move('t3', 'done', undefined, first.owner)
 
   // BuildDog read the first pull request as merged while the app was closed.
   const next = await reopen(first, 3_600_000, {
@@ -119,8 +119,8 @@ test('after a restart, open pull requests are watched again, and a merge while t
     },
   })
   await next.settled()
-  assert.equal((await next.engine.get(ROOT, 't1')).lane, 'done')
-  assert.equal((await next.engine.get(ROOT, 't2')).lane, 'triage')
+  assert.equal((await next.engine.get('t1')).lane, 'done')
+  assert.equal((await next.engine.get('t2')).lane, 'triage')
   // The merged one was let go once it answered; the open one stays watched.
   assert.deepEqual(next.pullRequests.watched(), [open])
   // Nothing asked BuildDog for a separate read: the watch's first answer said where each stood.
@@ -128,17 +128,18 @@ test('after a restart, open pull requests are watched again, and a merge while t
 })
 
 test('a task the owner put in Done before its pull request merged records the merge where it is', async () => {
-  const { engine, owner, settled, pullRequests } = await setup()
+  const { engine, owner, settled, worker } = await setup()
   await engine.add(ROOT, { title: 'A' }, owner)
-  await engine.link(ROOT, 't1', { kind: 'pull_request', url: PR }, owner)
-  await engine.move(ROOT, 't1', 'done', 0, owner)
-  assert.equal((await engine.list(ROOT, { includeArchived: false }))[0]?.merged, undefined)
-  pullRequests.merge(PR)
+  await engine.link('t1', { kind: 'pull_request', url: PR }, owner)
+  await engine.move('t1', 'done', 0, owner)
+  assert.equal((await engine.list({ includeArchived: false }))[0]?.merged, undefined)
+  // The board lets go of a Done task's pull request, so the merge is one that BuildDog reported before it did.
+  worker.launcher.merged(PR)
   await settled()
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.lane, 'done')
   assert.deepEqual(task.merged, [PR])
-  assert.deepEqual((await engine.list(ROOT))[0]?.merged, [PR])
+  assert.deepEqual((await engine.list())[0]?.merged, [PR])
 })
 
 // --- Holding the app's watches within its limits -------------------------------
@@ -151,15 +152,15 @@ test('the board lets go of a pull request once its task is done, archived or del
   await settled()
   assert.deepEqual(pullRequests.watched().sort(), [pr(1), pr(2), pr(3)])
 
-  await engine.move(ROOT, 't1', 'done', undefined, owner)
-  await engine.archive(ROOT, 't2', true, owner)
-  await engine.archive(ROOT, 't3', true, owner)
-  await engine.deleteArchived(ROOT, 't3')
+  await engine.move('t1', 'done', undefined, owner)
+  await engine.archive('t2', true, owner)
+  await engine.archive('t3', true, owner)
+  await engine.deleteArchived('t3')
   await settled()
   assert.deepEqual(pullRequests.watched(), [])
 
-  await engine.archive(ROOT, 't2', false, owner)
-  await engine.move(ROOT, 't1', 'in_progress', 0, owner)
+  await engine.archive('t2', false, owner)
+  await engine.move('t1', 'in_progress', 0, owner)
   await settled()
   assert.deepEqual(pullRequests.watched().sort(), [pr(1), pr(2)])
 })
@@ -171,7 +172,7 @@ test('a pull request that closed without merging is let go, and its task stays w
   fake.services.pullRequests.set({ url: PR, state: 'closed' })
   await settled()
   assert.deepEqual(pullRequests.watched(), [])
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.equal((await engine.get('t1')).lane, 'in_progress')
 })
 
 test('the board never watches more pull requests than the app allows, prefers the tasks in progress, and watches the rest as room frees', async () => {
@@ -190,7 +191,7 @@ test('the board never watches more pull requests than the app allows, prefers th
   assert.equal(watched.length, 50)
   for (let n = 51; n <= 55; n += 1) assert.ok(watched.includes(pr(n)), `the task in progress with ${pr(n)} is watched`)
 
-  for (let n = 1; n <= 5; n += 1) await engine.archive(ROOT, `t${n}`, true, owner)
+  for (let n = 1; n <= 5; n += 1) await engine.archive(`t${n}`, true, owner)
   worker.launcher.tick()
   await settled()
   const after = pullRequests.watched()
@@ -217,7 +218,7 @@ test('a watch that the app refuses leaves the task where it is, and is asked for
   await engine.add(ROOT, { title: 'A', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
   await settled()
   assert.deepEqual(pullRequests.watched(), [])
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.equal((await engine.get('t1')).lane, 'in_progress')
   assert.equal(logs.length, 1)
 
   worker.launcher.tick()
@@ -231,7 +232,7 @@ test('a watch that the app refuses leaves the task where it is, and is asked for
   assert.equal(calls, 3)
   pullRequests.merge(PR)
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get('t1')).lane, 'done')
 })
 
 test('a pull request that the app can never read is not asked for again', async () => {
@@ -263,7 +264,7 @@ test('without pull-requests:read, the board still works and simply hears no merg
   worker.launcher.tick()
   await settled()
   assert.deepEqual(pullRequests.watched(), [])
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.equal((await engine.get('t1')).lane, 'in_progress')
 })
 
 test('a board that cannot be read keeps what is held for it, and the other boards’ pull requests are still watched', async () => {
@@ -328,8 +329,8 @@ test('a task that newly links a pull request that closed asks about it again, an
   merges.learn(PR)
   await engine.add(ROOT, { title: 'B', lane: 'in_progress', links: [{ kind: 'pull_request', url: PR }] }, owner)
   await settled()
-  assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get('t2')).lane, 'done')
+  assert.equal((await engine.get('t1')).lane, 'done')
 })
 
 test('a pull request that closed is asked about again at most once an hour, a few at a time', async () => {
@@ -364,7 +365,7 @@ test('a pull request that closed is asked about again at most once an hour, a fe
   worker.launcher.tick()
   await settled()
   assert.equal(watches.length, 3, 'a few at a time')
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'done')
+  assert.equal((await engine.get('t1')).lane, 'done')
   // The next round comes with the next minute's check.
   advance(60_000)
   worker.launcher.tick()

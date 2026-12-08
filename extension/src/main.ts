@@ -18,10 +18,10 @@ import {
   WorkspaceContextToken,
 } from '@builddog/extension-sdk'
 
-import { createBoards } from './boards'
 import { createEngine } from './engine'
 import { createLauncher, type Launcher } from './launcher'
 import { createMethods } from './methods'
+import { createProjects } from './projects'
 import { createSources, type Sources } from './sources'
 import { createTools } from './tools'
 
@@ -45,19 +45,19 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const storage = getModuleStorage(studio)
   let launcher: Launcher | null = null
   const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
-  const boards = createBoards(storage, studio.getService(WorkspaceContextToken), options.projectOf)
+  const projects = createProjects(storage, studio.getService(WorkspaceContextToken), options.projectOf)
   const log = (message: string): void => console.warn(message)
   const sources: Sources = createSources(studio, { now, log, ...(options.sources ? { supplied: options.sources } : {}) })
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 
   launcher = createLauncher({
     engine,
-    boards,
+    projects,
     chats,
     pullRequests: sources.pullRequests,
     limits: sources.limits,
     now,
-    emit: (topic, payload) => studio.emit(topic, payload),
+    changed: () => studio.emit('board.changed', {}),
     log,
     supports: (capability) => studio.supports(capability),
     ...(options.sendWait !== undefined ? { sendWait: options.sendWait } : {}),
@@ -67,14 +67,14 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   studio.registerMcpTools(
     createTools({
       engine,
-      boards,
+      projects,
       chatInfo: (agentId) => board.chatInfo(agentId),
-      beforeTake: (root, id) => board.beforeTake(root, id),
+      beforeTake: (id) => board.beforeTake(id),
     }),
   )
 
   studio.registerMethods(
-    createMethods({ engine, boards, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, emit: (topic, payload) => studio.emit(topic, payload) }),
+    createMethods({ engine, projects, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, emit: (topic, payload) => studio.emit(topic, payload) }),
   )
 
   // Everything below is the worker's own background work: the queue, the
@@ -97,7 +97,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     board.stop()
   })
 
-  return { engine, boards, launcher: board }
+  return { engine, projects, launcher: board }
 }
 
 export function activate(studio: MainHost): void {

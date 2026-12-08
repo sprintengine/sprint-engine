@@ -34,17 +34,17 @@ test('moving, editing, archiving and noting a task', async () => {
   const { fake, engine } = await setup()
   for (const title of ['A', 'B']) await fake.methods.operate('task.add', { ...ws, title })
   assert.ok((await fake.methods.operate('task.move', { ...ws, id: 't2', lane: 'triage', index: 0 })).ok)
-  assert.deepEqual((await engine.list(ROOT)).map((row) => row.title), ['B', 'A'])
+  assert.deepEqual((await engine.list()).map((row) => row.title), ['B', 'A'])
   assert.ok((await fake.methods.operate('task.edit', { ...ws, id: 't1', title: 'A, renamed', body: 'More words.', feature: 'Billing' })).ok)
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.title, 'A, renamed')
   assert.equal(task.body, 'More words.')
   assert.ok(task.featureId)
   assert.ok((await fake.methods.operate('task.edit', { ...ws, id: 't1', feature: null })).ok)
-  assert.equal((await engine.get(ROOT, 't1')).featureId, undefined)
+  assert.equal((await engine.get('t1')).featureId, undefined)
   assert.ok((await fake.methods.operate('task.note', { ...ws, id: 't1', text: 'Keep it short.' })).ok)
   assert.ok((await fake.methods.operate('task.archive', { ...ws, id: 't1', archived: true })).ok)
-  assert.equal((await engine.list(ROOT)).length, 1)
+  assert.equal((await engine.list()).length, 1)
 })
 
 test('refusals come back as answers with a code and a sentence', async () => {
@@ -68,7 +68,7 @@ test('the owner’s move out of Done is never refused', async () => {
     const moved = await fake.methods.operate('task.move', { ...ws, id: 't1', lane })
     assert.ok(moved.ok, `to ${lane}`)
   }
-  assert.equal((await engine.get(ROOT, 't1')).lane, 'in_review')
+  assert.equal((await engine.get('t1')).lane, 'in_review')
 })
 
 test('a start time can be set and cleared without a CLI, and makes no scheduled agent', async () => {
@@ -76,10 +76,10 @@ test('a start time can be set and cleared without a CLI, and makes no scheduled 
   await fake.methods.operate('task.add', { ...ws, title: 'A', lane: 'ready' })
   const at = Date.UTC(2026, 11, 8, 6, 30)
   assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'at', at } })).ok)
-  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'at', at })
+  assert.deepEqual((await engine.get('t1')).start, { kind: 'at', at })
   assert.equal(fake.services.scheduledAgents.all().length, 0)
   assert.ok((await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: null })).ok)
-  assert.equal((await engine.get(ROOT, 't1')).start, undefined)
+  assert.equal((await engine.get('t1')).start, undefined)
   const bad = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'soon' } })
   assert.equal(!bad.ok && bad.code, 'invalid_params')
 })
@@ -91,23 +91,23 @@ test('the owner can delete a task for good, archived or not, and an archived one
   await fake.methods.operate('task.add', { ...ws, title: 'C' })
   await fake.methods.operate('task.archive', { ...ws, id: 't1', archived: true })
   assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't1' })).ok)
-  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
-  assert.equal((fake.services.storage.peek('archived', ROOT) as { rows: unknown[] }).rows.length, 0)
+  assert.equal(fake.services.storage.peek('task.t1'), undefined)
+  assert.equal((fake.services.storage.peek('archived') as { rows: unknown[] }).rows.length, 0)
   // A task that is not archived is archived first, then deleted.
   assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't2' })).ok)
-  assert.equal(fake.services.storage.peek('task.t2', ROOT), undefined)
-  assert.deepEqual((await engine.list(ROOT, { includeArchived: true })).map((row) => row.id), ['t3'])
+  assert.equal(fake.services.storage.peek('task.t2'), undefined)
+  assert.deepEqual((await engine.list({ includeArchived: true })).map((row) => row.id), ['t3'])
 })
 
 test('deleting a task that one of the board’s chats works on stops that chat before the record goes', async () => {
   const { fake, engine, owner, settled, chats } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 1)
   assert.ok((await fake.methods.operate('task.delete', { ...ws, id: 't1' })).ok)
   assert.equal(chats()[0]?.stopped, true)
-  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
+  assert.equal(fake.services.storage.peek('task.t1'), undefined)
 })
 
 /** A conversation service whose creates wait until the test lets them go, as a slow start of a chat would. */
@@ -136,7 +136,7 @@ function slowCreates() {
 test('deleting a task while the board is still starting its chat waits for the chat, and stops it', async () => {
   const slow = slowCreates()
   const { fake, engine, owner, settled, chats } = await setup({ services: slow.services })
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await slow.started
   const deleting = fake.methods.operate('task.delete', { ...ws, id: 't1' })
@@ -147,18 +147,18 @@ test('deleting a task while the board is still starting its chat waits for the c
   // The chat was stopped before the delete answered.
   assert.equal(chats().length, 1)
   assert.equal(chats()[0]?.stopped, true)
-  assert.equal(fake.services.storage.peek('task.t1', ROOT), undefined)
+  assert.equal(fake.services.storage.peek('task.t1'), undefined)
   await settled()
 })
 
 test('a chat that is ready only after its task was deleted is stopped', async () => {
   const slow = slowCreates()
   const { engine, owner, settled, chats } = await setup({ services: slow.services })
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await slow.started
-  await engine.archive(ROOT, 't1', true, owner)
-  await engine.deleteArchived(ROOT, 't1')
+  await engine.archive('t1', true, owner)
+  await engine.deleteArchived('t1')
   slow.gate()
   await settled()
   assert.equal(chats().length, 1)
@@ -167,14 +167,14 @@ test('a chat that is ready only after its task was deleted is stopped', async ()
 
 test('an archived task whose chat the board is still stopping is not deleted yet', async () => {
   const { engine, owner, settled, worker } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   worker.launcher.stop()
-  await engine.archive(ROOT, 't1', true, owner)
-  assert.equal((await engine.get(ROOT, 't1')).stopping?.length, 1)
-  await assert.rejects(engine.deleteArchived(ROOT, 't1'), /still stopping the chat/)
-  assert.equal((await engine.get(ROOT, 't1')).archived, true)
+  await engine.archive('t1', true, owner)
+  assert.equal((await engine.get('t1')).stopping?.length, 1)
+  await assert.rejects(engine.deleteArchived('t1'), /still stopping the chat/)
+  assert.equal((await engine.get('t1')).archived, true)
 })
 
 test('a start is refused while no CLI can be found for the task', async () => {
@@ -263,7 +263,7 @@ test('a row carries what a card shows: the latest written note, a mock-up and wh
 
 test('the board names its project and the tasks that one of its chats is working on', async () => {
   const { fake, engine, owner, settled, chats } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await engine.add(ROOT, { title: 'B' }, owner)
   await settled()
@@ -280,7 +280,7 @@ test('the board names its project and the tasks that one of its chats is working
 
 test('a chat that stops or resumes work without changing its task still tells the board', async () => {
   const { fake, engine, owner, settled, chats } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   const chat = chats()[0]
@@ -319,7 +319,7 @@ test('an add’s token reaches the task’s row, and lasts until the task next c
 
 test('a panel reading the board does not keep the other panels from hearing that a chat stopped', async () => {
   const { fake, engine, owner, settled, chats } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true })
+  await engine.setSettings({ pickUpReady: true })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   const chat = chats()[0]

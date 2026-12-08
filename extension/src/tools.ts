@@ -4,16 +4,18 @@
 // and schema as `TOOL_SPECS` below; a test keeps the two equal, because the
 // declaration is what agents see and the registration must take no more.
 //
-// Every call names its board through the calling chat (the call's metadata
-// carries the chat's workspace, agent and CLI), so an agent never has to say
-// which project it means, and the chat that takes a task is linked to it.
+// The board is one for the server and holds every project's tasks. A call
+// names its project through the calling chat (the call's metadata carries the
+// chat's workspace, agent and CLI), so an agent never has to say which project
+// it means, and the chat that takes a task is linked to it. A task id is
+// unique on the board, so a call that names one needs no project.
 
 import type { McpConnectionContext, McpToolRegistration, McpToolResult } from '@builddog/extension-sdk'
 
-import type { Boards } from './boards'
 import type { Caller, Engine } from './engine'
 import { OpError } from './errors'
 import { describeWho, LANE_TITLES, LIMITS, type Task, type TaskRow } from './model'
+import type { Projects } from './projects'
 import { fenced } from './prompt'
 import { StoreError } from './store'
 import * as read from './validate'
@@ -31,7 +33,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'sprint_list',
     description:
-      "List the tasks on this project's board as short rows: id, title, lane, feature, who holds it and any review request. Use it to see what is already on the board before you add a task, or to find the id of a task you were told about. It never returns task bodies, so it is cheap; call sprint_get to read one task. Done and archived tasks are left out unless you ask for the done lane or set includeDone.",
+      "List this project's tasks on the board as short rows: id, title, lane, feature, who holds it and any review request. Use it to see what is already on the board before you add a task, or to find the id of a task you were told about. It never returns task bodies, so it is cheap; call sprint_get to read one task. Done and archived tasks are left out unless you ask for the done lane or set includeDone.",
     access: 'read',
     inputSchema: {
       type: 'object',
@@ -85,7 +87,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'sprint_take',
     description:
-      "Take a Ready task, so that this chat holds it and it moves to In progress. Name the task with id, or leave id out to take the next Ready task in the owner's order. Taking is atomic: when another agent took the task first you are told so, and you should not work on it. Call this before you start work on a task from the board. It answers with the task in full.",
+      "Take a Ready task, so that this chat holds it and it moves to In progress. Name the task with id, or leave id out to take this project's next Ready task in the owner's order. Taking is atomic: when another agent took the task first you are told so, and you should not work on it. Call this before you start work on a task from the board. It answers with the task in full.",
     access: 'operate',
     inputSchema: { type: 'object', properties: { id: idSchema }, additionalProperties: false },
   },
@@ -137,11 +139,11 @@ export const TOOL_SPECS: ToolSpec[] = [
 
 export type ToolDeps = {
   engine: Engine
-  boards: Boards
+  projects: Projects
   /** Whether the extension started this chat, and the model it runs on when known. */
   chatInfo(agentId: string | undefined): Promise<{ ownChat: boolean; model?: string }>
   /** Waits for a chat the board is starting for this task, so that its take is decided after the chat is recorded. */
-  beforeTake(root: string, id: string): Promise<void>
+  beforeTake(id: string): Promise<void>
 }
 
 const ok = (text: string, structured?: Record<string, unknown>): McpToolResult => ({
@@ -211,11 +213,11 @@ export function renderTask(task: Task, caller: Caller, featureName?: string): st
 
 /** The handlers for every tool in `TOOL_SPECS`. */
 export function createTools(deps: ToolDeps): McpToolRegistration[] {
-  const { engine, boards } = deps
+  const { engine, projects } = deps
 
-  const featureNames = async (root: string): Promise<Map<string, string>> => {
-    const index = await engine.readIndex(root)
-    return new Map(index.features.map((feature) => [feature.id, feature.name]))
+  const featureNames = async (project?: string): Promise<Map<string, string>> => {
+    const index = await engine.readIndex()
+    return new Map(index.features.filter((feature) => project === undefined || feature.project === project).map((feature) => [feature.id, feature.name]))
   }
 
   const handlers: Record<string, (args: Record<string, unknown>, caller: Caller) => Promise<McpToolResult>> = {
@@ -225,14 +227,14 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const feature = read.text(input, 'feature', { max: LIMITS.featureName, oneLine: true })
       const text = read.text(input, 'text', { max: LIMITS.title, oneLine: true })
       const includeDone = read.bool(input, 'includeDone') ?? false
-      const root = await boards.rootForCall(caller.workspaceId)
-      const names = await featureNames(root)
+      const project = await projects.projectForCall(caller.workspaceId)
+      const names = await featureNames(project)
       let featureId: string | undefined
       if (feature) {
         featureId = [...names].find(([id, name]) => id === feature || name.toLowerCase() === feature.toLowerCase())?.[0]
-        if (!featureId) return ok(`There is no feature named ${feature} on this board.`, { tasks: [] })
+        if (!featureId) return ok(`There is no feature named ${feature} in this project.`, { tasks: [] })
       }
-      const rows = (await engine.list(root, { ...(lane ? { lane } : {}), ...(featureId ? { featureId } : {}), ...(text ? { text } : {}) }))
+      const rows = (await engine.list({ project, ...(lane ? { lane } : {}), ...(featureId ? { featureId } : {}), ...(text ? { text } : {}) }))
         .filter((row) => lane === 'done' || includeDone || row.lane !== 'done')
       if (rows.length === 0) return ok('No tasks match.', { tasks: [] })
       const shown = rows.slice(0, 200)
@@ -253,9 +255,8 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
     async sprint_get(args, caller) {
       const input = read.fields(args, ['id'])
       const id = read.taskId(input) as string
-      const root = await boards.rootForCall(caller.workspaceId)
-      const task = await engine.get(root, id)
-      const names = await featureNames(root)
+      const task = await engine.get(id)
+      const names = await featureNames()
       return ok(renderTask(task, caller, task.featureId ? names.get(task.featureId) : undefined), { task })
     },
 
@@ -271,10 +272,10 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
         if (input.links.length > LIMITS.links) throw new read.InputError(`A task keeps at most ${LIMITS.links} links.`)
         links = input.links.map((link, i) => read.link(link, `links[${i}]`))
       }
-      const root = await boards.rootForCall(caller.workspaceId)
+      const project = await projects.projectForCall(caller.workspaceId)
       const info = await deps.chatInfo(caller.agentId)
       const task = await engine.add(
-        root,
+        project,
         { title, ...(body ? { body } : {}), ...(feature ? { feature } : {}), ...(lane ? { lane } : {}), ...(links ? { links } : {}) },
         { kind: 'agent', caller },
         info,
@@ -286,12 +287,12 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
     async sprint_take(args, caller) {
       const input = read.fields(args, ['id'])
       const id = read.taskId(input, 'id', false)
-      const root = await boards.rootForCall(caller.workspaceId)
-      if (id) await deps.beforeTake(root, id)
+      const project = await projects.projectForCall(caller.workspaceId)
+      if (id) await deps.beforeTake(id)
       const info = await deps.chatInfo(caller.agentId)
-      const taken = await engine.take(root, id, caller, info)
-      if (!taken) return ok('No task is Ready to take. Ask the owner, or call sprint_list to see the board.', { task: null })
-      const names = await featureNames(root)
+      const taken = await engine.take(project, id, caller, info)
+      if (!taken) return ok('No task of this project is Ready to take. Ask the owner, or call sprint_list to see the board.', { task: null })
+      const names = await featureNames()
       const lead = taken.already ? `This chat already holds ${taken.task.id}.` : `This chat now holds ${taken.task.id}.`
       return ok(`${lead}\n\n${renderTask(taken.task, caller, taken.task.featureId ? names.get(taken.task.featureId) : undefined)}`, {
         task: taken.task,
@@ -302,8 +303,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const input = read.fields(args, ['id', 'text'])
       const id = read.taskId(input) as string
       const text = read.text(input, 'text', { max: LIMITS.note, required: true }) as string
-      const root = await boards.rootForCall(caller.workspaceId)
-      const task = await engine.note(root, id, text.trim(), { kind: 'agent', caller })
+      const task = await engine.note(id, text.trim(), { kind: 'agent', caller })
       return ok(`Noted on ${task.id}.`, { id: task.id, notes: task.log.length })
     },
 
@@ -313,8 +313,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const kind = read.linkKind(input.kind, 'kind')
       const url = read.linkAddress(kind, input.url, 'url')
       const title = read.text(input, 'title', { max: LIMITS.linkTitle, oneLine: true })
-      const root = await boards.rootForCall(caller.workspaceId)
-      const task = await engine.link(root, id, { kind, url, ...(title ? { title } : {}) }, { kind: 'agent', caller })
+      const task = await engine.link(id, { kind, url, ...(title ? { title } : {}) }, { kind: 'agent', caller })
       const after = kind === 'pull_request' ? ' The task moves to Done by itself when it merges.' : ''
       return ok(`Linked to ${task.id}.${after}`, { id: task.id, links: task.links.length })
     },
@@ -323,8 +322,7 @@ export function createTools(deps: ToolDeps): McpToolRegistration[] {
       const input = read.fields(args, ['id', 'request'])
       const id = read.taskId(input) as string
       const request = read.text(input, 'request', { max: LIMITS.review, required: true, oneLine: true }) as string
-      const root = await boards.rootForCall(caller.workspaceId)
-      const task = await engine.review(root, id, request, { kind: 'agent', caller })
+      const task = await engine.review(id, request, { kind: 'agent', caller })
       return ok(`${task.id} is In review. The owner will answer, and a note from them comes back to this chat or into the task's log.`, {
         id: task.id,
         lane: task.lane,

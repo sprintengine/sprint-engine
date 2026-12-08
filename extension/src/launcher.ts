@@ -17,9 +17,9 @@ import type {
   ModuleConversationSummary,
 } from '@builddog/extension-sdk'
 
-import type { Boards } from './boards'
 import { type Commit, type Engine, launchIsActive, startIsDue } from './engine'
 import { type BoardIndex, type BoardSettings, type Holder, type Lane, type LimitStop, type LimitWait, normaliseUrl, type Task, type TaskRow } from './model'
+import type { Projects } from './projects'
 import { chatName, limitResumePrompt, sendBackPrompt, takenAwayPrompt, takePrompt } from './prompt'
 import { type LimitSource, type LimitState, type PullRequestSource, UNKNOWN_LIMIT } from './sources'
 
@@ -31,12 +31,16 @@ const ENDED = new Set<ModuleConversationStatus | 'absent'>(['stopped', 'failed',
 
 export type LauncherDeps = {
   engine: Engine
-  boards: Boards
+  projects: Projects
   chats: ModuleConversationService | null
   pullRequests: PullRequestSource
   limits: LimitSource
   now: () => number
-  emit: (topic: string, payload: unknown) => void
+  /**
+   * Something that the board shows changed: a task, which tasks one of the
+   * board's chats works on, or a pull request's state in a task's detail.
+   */
+  changed: () => void
   log: (message: string) => void
   /** Whether the host has a capability, as `studio.supports` answers. */
   supports: (capability: string) => boolean
@@ -47,8 +51,7 @@ export type LauncherDeps = {
 export type SendBackResult = { task: Task; delivered: boolean; reason?: string }
 
 type Job =
-  | { kind: 'pump'; root: string }
-  | { kind: 'pump-all' }
+  | { kind: 'pump' }
   | { kind: 'merged'; url: string }
   | { kind: 'catch-up' }
   | { kind: 'working' }
@@ -73,11 +76,6 @@ export const SEND_WAIT_MS = 2_000
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** A short, stable name for a board that surfaces and tags can carry. */
-export function boardKey(root: string): string {
-  return createHash('sha256').update(root).digest('hex').slice(0, 12)
-}
-
 // Whether a change touched anything the launcher acts on, as opposed to its
 // own bookkeeping (a launch mark, a limit wait) or a note.
 function matters(before: Task | null, after: Task): boolean {
@@ -99,7 +97,7 @@ function watchMatters(before: Task | null, after: Task): boolean {
 const WATCH_ORDER: readonly Lane[] = ['in_progress', 'in_review', 'ready', 'triage']
 
 export function createLauncher(deps: LauncherDeps) {
-  const { engine, boards, chats } = deps
+  const { engine, projects, chats } = deps
   const queue: Job[] = []
   const pending = new Map<string, Promise<void>>()
   let busy = false
@@ -126,9 +124,7 @@ export function createLauncher(deps: LauncherDeps) {
 
   const enqueue = (job: Job): void => {
     if (stopped) return
-    if (job.kind === 'pump' && queue.some((queued) => queued.kind === 'pump-all' || (queued.kind === 'pump' && queued.root === job.root))) return
-    if (job.kind === 'pump-all' && queue.some((queued) => queued.kind === 'pump-all')) return
-    if ((job.kind === 'working' || job.kind === 'watch' || job.kind === 'limits') && queue.some((queued) => queued.kind === job.kind)) return
+    if ((job.kind === 'pump' || job.kind === 'working' || job.kind === 'watch' || job.kind === 'limits') && queue.some((queued) => queued.kind === job.kind)) return
     queue.push(job)
     const waking = wake
     wake = null
@@ -165,49 +161,15 @@ export function createLauncher(deps: LauncherDeps) {
   }
 
   const run = async (job: Job): Promise<void> => {
-    if (job.kind === 'pump') return pump(job.root)
+    if (job.kind === 'pump') return pump()
     if (job.kind === 'working') return tellWorking()
     if (job.kind === 'watch') return holdPullRequests()
     if (job.kind === 'limits') return deps.limits.refresh()
-    if (job.kind === 'pump-all') {
-      for (const root of await boards.all()) await pump(root)
-      return
-    }
-    if (job.kind === 'catch-up') {
-      for (const root of await boards.all()) {
-        try {
-          await catchUp(root)
-        } catch (error) {
-          deps.log(`Sprint Engine could not catch up a board after it started: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
-      return
-    }
-    await mergedEverywhere(job.url)
-  }
-
-  const recordMerge = async (root: string, url: string): Promise<void> => {
-    const { failed } = await engine.markMerged(root, url)
+    // After a start: a launch refused before the app closed may work now. An
+    // update can have brought worktree support, or the owner can have chosen a CLI.
+    if (job.kind === 'catch-up') return engine.clearFailedLaunches()
+    const { failed } = await engine.markMerged(job.url)
     for (const task of failed) deps.log(`Sprint Engine could not move task ${task.id} to Done after its merge: ${task.message}`)
-  }
-
-  const mergedEverywhere = async (url: string): Promise<void> => {
-    // A board that cannot be reached must not keep the others from hearing the merge.
-    for (const root of await boards.all()) {
-      try {
-        await recordMerge(root, url)
-      } catch (error) {
-        deps.log(`Sprint Engine could not record a merge on a board: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-
-  // --- After a start: what happened while the app was closed --------------
-
-  const catchUp = async (root: string): Promise<void> => {
-    // A launch refused before the app closed may work now: an update can have
-    // brought worktree support, or the owner can have chosen a CLI.
-    await engine.clearFailedLaunches(root)
   }
 
   // --- Pull requests: which ones the app watches --------------------------
@@ -222,35 +184,30 @@ export function createLauncher(deps: LauncherDeps) {
   // were done, archived or deleted, and asks again for those that the app's
   // limits refused before.
 
-  // What each board wanted watched when it was last read, so that a board
-  // that cannot be read keeps its pull requests watched while the others go on.
-  const wantedBy = new Map<string, Array<{ url: string; rank: number; order: number }>>()
-  const unreadable = new Set<string>()
+  // What the board wanted watched when it was last read, so that a board
+  // that cannot be read keeps its pull requests watched.
+  let wanted: Array<{ url: string; rank: number; order: number }> = []
+  let unreadable = false
 
   const holdPullRequests = async (): Promise<void> => {
-    const wanted: Array<{ url: string; rank: number; order: number }> = []
-    for (const root of await boards.all()) {
-      try {
-        const index = await engine.readIndex(root)
-        const mine: Array<{ url: string; rank: number; order: number }> = []
-        for (const row of index.rows) {
-          if (row.archived || row.lane === 'done') continue
-          for (const url of row.pullRequests) {
-            if (row.merged?.includes(url)) continue
-            mine.push({ url, rank: WATCH_ORDER.indexOf(row.lane), order: row.order })
-          }
-        }
-        wantedBy.set(root, mine)
-        unreadable.delete(root)
-      } catch (error) {
-        if (!unreadable.has(root)) {
-          unreadable.add(root)
-          deps.log(`Sprint Engine could not read a board to see which pull requests it links, so it keeps watching what it watched for that board: ${messageOf(error)}`)
+    try {
+      const index = await engine.readIndex()
+      const mine: Array<{ url: string; rank: number; order: number }> = []
+      for (const row of index.rows) {
+        if (row.archived || row.lane === 'done') continue
+        for (const url of row.pullRequests) {
+          if (row.merged?.includes(url)) continue
+          mine.push({ url, rank: WATCH_ORDER.indexOf(row.lane), order: row.order })
         }
       }
-      wanted.push(...(wantedBy.get(root) ?? []))
+      wanted = mine.sort((a, b) => a.rank - b.rank || a.order - b.order)
+      unreadable = false
+    } catch (error) {
+      if (!unreadable) {
+        unreadable = true
+        deps.log(`Sprint Engine could not read the board to see which pull requests it links, so it keeps watching what it watched: ${messageOf(error)}`)
+      }
     }
-    wanted.sort((a, b) => a.rank - b.rank || a.order - b.order)
     deps.pullRequests.hold(wanted.map((each) => each.url))
   }
 
@@ -301,19 +258,17 @@ export function createLauncher(deps: LauncherDeps) {
       )
       .map((row) => row.id)
 
-  // The working tasks that each board's surfaces were last told of. A chat
-  // that finishes a turn, resumes or fails changes no task, so no change
-  // pushes `board.changed` for it; this does, when a card's mark would change.
-  const toldWorking = new Map<string, string>()
+  // The working tasks that the board's viewers were last told of. A chat that
+  // finishes a turn, resumes or fails changes no task, so no change says so;
+  // this does, when a card's mark would change.
+  let toldWorking = ''
 
   const tellWorking = async (): Promise<void> => {
     const status = await statuses()
-    for (const root of await boards.all()) {
-      const working = workingOf(await engine.readIndex(root), status).join(' ')
-      if ((toldWorking.get(root) ?? '') === working) continue
-      toldWorking.set(root, working)
-      deps.emit('board.changed', { board: boardKey(root) })
-    }
+    const working = workingOf(await engine.readIndex(), status).join(' ')
+    if (toldWorking === working) return
+    toldWorking = working
+    deps.changed()
   }
 
   // --- Starting chats for Ready tasks ---------------------------------------
@@ -360,13 +315,13 @@ export function createLauncher(deps: LauncherDeps) {
   })
 
   /** Records, on each task a chat is working on, whether that chat's limit is reached. */
-  const refreshWorkingHolds = async (root: string, index: BoardIndex, now: number): Promise<void> => {
+  const refreshWorkingHolds = async (index: BoardIndex, now: number): Promise<void> => {
     for (const row of index.rows) {
       if (row.lane !== 'in_progress' || !row.holder?.cliId) continue
       const state = limitOf(row.holder.cliId, row.holder.model)
       const wanted = state.known && state.limited ? waitFor(row.holder.cliId, row.holder.model, state, now) : null
       if (sameWait(row.limitWait, wanted)) continue
-      await engine.setLimitWait(root, row.id, wanted, 'in_progress')
+      await engine.setLimitWait(row.id, wanted, 'in_progress')
     }
   }
 
@@ -378,7 +333,7 @@ export function createLauncher(deps: LauncherDeps) {
    * both: it is told that the owner took the named task away. A chat whose
    * stop failed keeps its place and is tried again at the next check.
    */
-  const settleStopping = async (root: string, index: BoardIndex, status: Map<string, ModuleConversationStatus | 'absent'>) => {
+  const settleStopping = async (index: BoardIndex, status: Map<string, ModuleConversationStatus | 'absent'>) => {
     if (!chats) return
     for (const row of index.rows) {
       for (const chat of row.stopping ?? []) {
@@ -400,7 +355,7 @@ export function createLauncher(deps: LauncherDeps) {
             status.set(chat.agentId, 'stopped')
           }
         }
-        await engine.clearStopping(root, row.id, chat.agentId)
+        await engine.clearStopping(row.id, chat.agentId)
       }
     }
   }
@@ -430,7 +385,6 @@ export function createLauncher(deps: LauncherDeps) {
   // the chat gets one message for each stop, which names every task that it
   // holds, and the outcome is written on all of them.
   const resumeAfterLimits = async (
-    root: string,
     index: BoardIndex,
     seen: Map<string, ModuleConversationSummary>,
     now: number,
@@ -472,7 +426,7 @@ export function createLauncher(deps: LauncherDeps) {
           resetsAt: notice.resetsAt,
           ...(bounced ? { afterResume: true as const } : {}),
         }
-        await engine.setLimitStop(root, row.id, stop)
+        await engine.setLimitStop(row.id, stop)
         continue
       }
       // After the app starts, a chat is listed only once its workspace has
@@ -485,7 +439,7 @@ export function createLauncher(deps: LauncherDeps) {
         groupOf(onTheirWay, known.sending, holder, known, row)
         continue
       }
-      const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(root, row.id, { ...known, outcome }, text)
+      const end = (outcome: NonNullable<LimitStop['outcome']>, text?: string) => engine.setLimitStop(row.id, { ...known, outcome }, text)
       const status = chat.status
       const state = limitOf(known.cli, known.model)
       // A reading of the limits since the stop that shows the limit lifted.
@@ -514,7 +468,7 @@ export function createLauncher(deps: LauncherDeps) {
         const later = state.resetsAt !== null && (until === null || state.resetsAt > until)
         if (later || known.waitsForAgent) {
           const { waitsForAgent: _waited, ...rest } = known
-          await engine.setLimitStop(root, row.id, { ...rest, ...(later && state.resetsAt !== null ? { heldUntil: state.resetsAt } : {}) })
+          await engine.setLimitStop(row.id, { ...rest, ...(later && state.resetsAt !== null ? { heldUntil: state.resetsAt } : {}) })
         }
         continue
       }
@@ -535,36 +489,36 @@ export function createLauncher(deps: LauncherDeps) {
       groupOf(due, `${holder.agentId}\n${known.hitAt}`, holder, known, row)
     }
     for (const [commandId, group] of onTheirWay) {
-      dispatchResume(root, group.rows.map((row) => row.id), group.holder, group.stop, commandId)
+      dispatchResume(group.rows.map((row) => row.id), group.holder, group.stop, commandId)
     }
     for (const group of due.values()) {
       if (running >= places.max) {
         for (const row of group.rows) {
           const known = row.limitStop
-          if (known && !known.waitsForAgent) await engine.setLimitStop(root, row.id, { ...known, waitsForAgent: true })
+          if (known && !known.waitsForAgent) await engine.setLimitStop(row.id, { ...known, waitsForAgent: true })
         }
         continue
       }
       // The resume is marked as on its way before the message goes, so that
       // it is sent once, and its outcome is written when BuildDog answers.
-      const commandId = resumeCommandId(root, group.holder, group.stop.hitAt)
+      const commandId = resumeCommandId(group.holder, group.stop.hitAt)
       const claimed: string[] = []
       for (const row of group.rows) {
-        if ((await engine.claimResume(root, row.id, group.stop, commandId))?.limitStop?.sending === commandId) claimed.push(row.id)
+        if ((await engine.claimResume(row.id, group.stop, commandId))?.limitStop?.sending === commandId) claimed.push(row.id)
       }
       if (claimed.length === 0) continue
       running += 1
-      dispatchResume(root, claimed, group.holder, group.stop, commandId)
+      dispatchResume(claimed, group.holder, group.stop, commandId)
     }
     return running
   }
 
   /** The command id of the one message that tells a chat to carry on after one stop. */
-  const resumeCommandId = (root: string, chat: { workspaceId: string; agentId: string }, hitAt: number): string =>
-    `sprint-resume-${boardKey(root)}-${createHash('sha256').update(`${chat.workspaceId}\n${chat.agentId}`).digest('hex').slice(0, 12)}-${hitAt}`
+  const resumeCommandId = (chat: { workspaceId: string; agentId: string }, hitAt: number): string =>
+    `sprint-resume-${createHash('sha256').update(`${chat.workspaceId}\n${chat.agentId}`).digest('hex').slice(0, 12)}-${hitAt}`
 
   /** Sends a chat the message to carry on with its tasks, outside the queue, and records the outcome on each when BuildDog answers. */
-  const dispatchResume = (root: string, ids: string[], holder: { workspaceId: string; agentId: string }, stop: LimitStop, commandId: string): void => {
+  const dispatchResume = (ids: string[], holder: { workspaceId: string; agentId: string }, stop: LimitStop, commandId: string): void => {
     if (!chats) return
     const conversations = chats
     dispatch(commandId, async () => {
@@ -576,39 +530,39 @@ export function createLauncher(deps: LauncherDeps) {
       }
       for (const id of ids) {
         if (sent.ok) {
-          await engine.finishResume(root, id, stop, 'resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
+          await engine.finishResume(id, stop, 'resumed', 'A plan limit stopped the chat of this task. The limit has reset, so the board told the chat to carry on.')
         } else {
-          await engine.finishResume(root, id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
+          await engine.finishResume(id, stop, 'failed', `A plan limit stopped the chat of this task. The limit has reset, but the board could not tell the chat to carry on: ${sent.message}`)
         }
       }
       // The turn has ended: a stop that came during it can be recorded now.
-      enqueue({ kind: 'pump', root })
+      enqueue({ kind: 'pump' })
     })
   }
 
-  const pump = async (root: string): Promise<void> => {
+  const pump = async (): Promise<void> => {
     if (!chats) return
     // Nothing starts on a limit that the board has not read yet.
     await deps.limits.ready()
     const now = deps.now()
-    const settings = await engine.settings(root)
-    let index = await engine.readIndex(root)
+    const settings = await engine.settings()
+    let index = await engine.readIndex()
     const seen = await readChats()
     const status = statusesOf(seen)
-    await settleStopping(root, index, status)
+    await settleStopping(index, status)
     const cutShort = index.rows.filter((row) => row.lane === 'ready' && !row.holder && !row.archived && launchIsActive(row))
-    for (const row of cutShort) await resume(root, row, settings, index.homeWorkspaceId)
+    for (const row of cutShort) await resume(row, settings, index.homes?.[row.project])
     // A replay may have started a chat or dropped its reservation: decide on what is stored now.
-    if (cutShort.length > 0) index = await engine.readIndex(root)
-    await refreshWorkingHolds(root, index, now)
-    const resumed = await resumeAfterLimits(root, index, seen, now, { running: await countRunning(index, status), max: settings.maxAgents })
+    if (cutShort.length > 0) index = await engine.readIndex()
+    await refreshWorkingHolds(index, now)
+    const resumed = await resumeAfterLimits(index, seen, now, { running: await countRunning(index, status), max: settings.maxAgents })
     const candidates = startable(index, settings, now)
     if (candidates.length === 0) return
     // An older BuildDog ignores the worktree and starts every chat in the
     // same checkout, where the board's chats would work over each other.
     if (!deps.supports('conversation-worktrees')) {
       for (const row of candidates) {
-        await engine.refuseLaunch(root, row.id, 'This BuildDog is too old to start a chat in a worktree of its own, so the board does not start chats by itself. Update BuildDog.')
+        await engine.refuseLaunch(row.id, 'This BuildDog is too old to start a chat in a worktree of its own, so the board does not start chats by itself. Update BuildDog.')
       }
       return
     }
@@ -620,32 +574,32 @@ export function createLauncher(deps: LauncherDeps) {
       const cli = row.cli ?? settings.cli
       const model = row.model ?? settings.model
       if (!cli) {
-        await engine.refuseLaunch(root, row.id, 'Neither the task nor the board names a CLI, so the board cannot check its plan limit. Choose a CLI for the task, or a default CLI for the board.')
+        await engine.refuseLaunch(row.id, 'Neither the task nor the board names a CLI, so the board cannot check its plan limit. Choose a CLI for the task, or a default CLI for the board.')
         continue
       }
       const state = limitOf(cli, model)
       if (state.known && state.limited) {
         const wait = waitFor(cli, model, state, now)
-        if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(root, row.id, wait, 'ready')
+        if (!sameWait(row.limitWait, wait)) await engine.setLimitWait(row.id, wait, 'ready')
         continue
       }
-      if (await launch(root, row, settings, index.homeWorkspaceId)) running += 1
+      if (await launch(row, settings, index.homes?.[row.project])) running += 1
     }
   }
 
-  const launch = async (root: string, row: TaskRow, settings: BoardSettings, home: string | undefined): Promise<boolean> => {
+  const launch = async (row: TaskRow, settings: BoardSettings, home: string | undefined): Promise<boolean> => {
     if (!chats) return false
-    const workspaceId = await boards.workspaceFor(root, home)
+    const workspaceId = await projects.workspaceFor(row.project, home)
     if (!workspaceId) {
       deps.log('Sprint Engine is waiting for a workspace of the project to open before it starts a chat.')
       return false
     }
     // A fresh id per attempt: BuildDog answers a reused id with the first
     // attempt's result, which after a failure would be the failure again.
-    const commandId = `sprint-${boardKey(root)}-${row.id}-${randomUUID()}`
-    const task = await engine.markLaunching(root, row.id, commandId)
+    const commandId = `sprint-${row.id}-${randomUUID()}`
+    const task = await engine.markLaunching(row.id, commandId)
     if (!task) return false
-    await track(root, task.id, startChat(root, task, settings, workspaceId, commandId))
+    await track(task.id, startChat(task, settings, workspaceId, commandId))
     return true
   }
 
@@ -655,32 +609,31 @@ export function createLauncher(deps: LauncherDeps) {
    * the stored id either finds the chat that the first attempt started or
    * starts it now, and never starts a second one.
    */
-  const resume = async (root: string, row: TaskRow, settings: BoardSettings, home: string | undefined): Promise<void> => {
-    if (!chats || !row.launch || pending.has(`${root}\n${row.id}`)) return
-    const workspaceId = await boards.workspaceFor(root, home)
+  const resume = async (row: TaskRow, settings: BoardSettings, home: string | undefined): Promise<void> => {
+    if (!chats || !row.launch || pending.has(row.id)) return
+    const workspaceId = await projects.workspaceFor(row.project, home)
     if (!workspaceId) return
     const commandId = row.launch.commandId
-    const task = await engine.confirmLaunch(root, row.id, commandId, (current, now) => {
+    const task = await engine.confirmLaunch(row.id, commandId, (current, now) => {
       if (!deps.supports('conversation-worktrees')) return false
       const cli = current.cli ?? now.cli
       const state = limitOf(cli, current.model ?? now.model)
       return !(state.known && state.limited)
     })
     if (!task) return
-    await track(root, task.id, startChat(root, task, settings, workspaceId, commandId))
+    await track(task.id, startChat(task, settings, workspaceId, commandId))
   }
 
-  const track = async (root: string, id: string, work: Promise<void>): Promise<void> => {
-    const key = `${root}\n${id}`
-    pending.set(key, work)
+  const track = async (id: string, work: Promise<void>): Promise<void> => {
+    pending.set(id, work)
     try {
       await work
     } finally {
-      pending.delete(key)
+      pending.delete(id)
     }
   }
 
-  const startChat = async (root: string, task: Task, settings: BoardSettings, workspaceId: string, commandId: string): Promise<void> => {
+  const startChat = async (task: Task, settings: BoardSettings, workspaceId: string, commandId: string): Promise<void> => {
     if (!chats) return
     const cli = task.cli ?? settings.cli
     const model = task.model ?? settings.model
@@ -699,7 +652,7 @@ export function createLauncher(deps: LauncherDeps) {
       result = { ok: false, code: 'conversation_start_failed', message: error instanceof Error ? error.message : String(error) }
     }
     if (!result.ok) {
-      await gone(engine.launchFailed(root, task.id, commandId, result.message))
+      await gone(engine.launchFailed(task.id, commandId, result.message))
       return
     }
     const conversation = result.conversation
@@ -713,7 +666,7 @@ export function createLauncher(deps: LauncherDeps) {
     }
     // The task moved, was archived or was deleted while the chat was starting:
     // the chat has nothing to do, and nothing else would ever stop it.
-    const assigned = await gone(engine.assignLaunched(root, task.id, holder, commandId))
+    const assigned = await gone(engine.assignLaunched(task.id, holder, commandId))
     if (!assigned) await chats.stop({ workspaceId: conversation.workspaceId, agentId: conversation.agentId })
   }
 
@@ -735,7 +688,7 @@ export function createLauncher(deps: LauncherDeps) {
       void loop()
       enqueue({ kind: 'catch-up' })
       enqueue({ kind: 'watch' })
-      enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'pump' })
     },
 
     stop(): void {
@@ -760,9 +713,7 @@ export function createLauncher(deps: LauncherDeps) {
 
     /** Hears every change the engine made. */
     committed(commits: Commit[]): void {
-      const roots = new Set<string>()
       for (const commit of commits) {
-        roots.add(commit.root)
         const { before, after } = commit
         // A pull request that a task links anew is asked about again, even one that closed.
         for (const link of after.links) {
@@ -772,33 +723,31 @@ export function createLauncher(deps: LauncherDeps) {
         }
         if (watchMatters(before, after)) enqueue({ kind: 'watch' })
         const moved = matters(before, after) && (after.lane === 'ready' || before?.lane === 'ready' || before?.lane === 'in_progress')
-        if (moved || after.stopping?.length) {
-          enqueue({ kind: 'pump', root: commit.root })
-        }
+        if (moved || after.stopping?.length) enqueue({ kind: 'pump' })
       }
-      for (const root of roots) deps.emit('board.changed', { board: boardKey(root) })
+      if (commits.length > 0) deps.changed()
     },
 
     /** Something about the extension's chats changed: a place may have come free, and a card's working mark may change. */
     chatsChanged(): void {
-      enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'pump' })
       enqueue({ kind: 'working' })
     },
 
     /** A plan limit changed: tasks may start, or must wait. */
     limitsChanged(): void {
-      enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'pump' })
     },
 
     /** The regular check: start times, limit resets, tasks that may start now, and pull requests to watch. */
     tick(): void {
       enqueue({ kind: 'limits' })
-      enqueue({ kind: 'pump-all' })
+      enqueue({ kind: 'pump' })
       enqueue({ kind: 'watch' })
     },
 
-    pump(root: string): void {
-      enqueue({ kind: 'pump', root })
+    pump(): void {
+      enqueue({ kind: 'pump' })
     },
 
     merged(url: string): void {
@@ -808,17 +757,15 @@ export function createLauncher(deps: LauncherDeps) {
     /**
      * A pull request closed without a merge, or opened again. Nothing on the
      * board changes, but a task's detail shows the pull request's state, so
-     * each board that watches it tells its surfaces to read again.
+     * the board tells its viewers when it watches that pull request.
      */
     pullRequestChanged(url: string): void {
-      for (const [root, wanted] of wantedBy) {
-        if (wanted.some((each) => each.url === url)) deps.emit('board.changed', { board: boardKey(root) })
-      }
+      if (wanted.some((each) => each.url === url)) deps.changed()
     },
 
     /** Waits for a chat the board is starting for this task. */
-    async beforeTake(root: string, id: string): Promise<void> {
-      await pending.get(`${root}\n${id}`)?.catch(() => {})
+    async beforeTake(id: string): Promise<void> {
+      await pending.get(id)?.catch(() => {})
     },
 
     /** Whether the extension started this chat, and its model. */
@@ -845,8 +792,8 @@ export function createLauncher(deps: LauncherDeps) {
      * chats that the extension started can be seen, so a task that one of the
      * owner's own chats holds is never listed.
      */
-    async activity(root: string): Promise<{ running: number; working: string[] }> {
-      const [index, status] = await Promise.all([engine.readIndex(root), statuses()])
+    async activity(): Promise<{ running: number; working: string[] }> {
+      const [index, status] = await Promise.all([engine.readIndex(), statuses()])
       // Only the push advances what the board's surfaces were last told: a
       // read by one panel must not keep the others from hearing a change.
       const working = workingOf(index, status)
@@ -859,8 +806,8 @@ export function createLauncher(deps: LauncherDeps) {
      * the extension did not start cannot be sent messages: the note stays in
      * the task's log, where the agent reads it on its next sprint_get.
      */
-    async sendBack(root: string, id: string, note: string, commandId?: string): Promise<SendBackResult> {
-      const task = await engine.sendBack(root, id, note)
+    async sendBack(id: string, note: string, commandId?: string): Promise<SendBackResult> {
+      const task = await engine.sendBack(id, note)
       const holder = task.holder
       if (!holder) {
         return { task, delivered: false, reason: 'No chat holds this task, so it went back to Ready with the note in its log.' }

@@ -1,4 +1,6 @@
-// The board's records in the extension's module storage, per project.
+// The board's records in the extension's module storage. There is one board
+// for the server, so they live in the extension's global store, and each task
+// and feature names its own project.
 //
 // Each task is one key (`task.t12`) and each feature is one key
 // (`feature.f3`), so the number of tasks does not make any one of them larger.
@@ -9,10 +11,6 @@
 // index does grow with the board, and when it reaches the cap the board says
 // that it is full. Archived rows are kept in `archived`, and `settings` holds
 // the board's own settings.
-//
-// Workspace keys live in the project's store, which BuildDog keeps per project
-// whichever checkout asks, so a chat working in a worktree reaches the same
-// board as the main checkout.
 
 import type { ModuleStorageService } from '@builddog/extension-sdk'
 
@@ -42,7 +40,6 @@ export class StoreError extends Error {
 }
 
 export type BoardStore = {
-  readonly root: string
   readIndex(): Promise<BoardIndex>
   writeIndex(index: BoardIndex): Promise<void>
   readTask(id: string): Promise<Task | null>
@@ -71,8 +68,8 @@ function fail(result: { ok: false; code: string; message: string }, what: string
   throw new StoreError(result.code, `The board could not ${what}: ${result.message}`)
 }
 
-export function createBoardStore(storage: ModuleStorageService, root: string): BoardStore {
-  const scope = { workspaceRoot: root }
+export function createBoardStore(storage: ModuleStorageService): BoardStore {
+  const scope = {}
 
   const get = async (key: string): Promise<unknown> => {
     const result = await storage.get({ key, ...scope })
@@ -135,7 +132,7 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
     for (const key of featureKeys) {
       const feature = values[key] as Feature | undefined
       if (!feature) continue
-      index.features.push({ id: feature.id, name: feature.name, archived: feature.archived })
+      index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
       index.nextFeature = Math.max(index.nextFeature, Number(feature.id.slice(1)) + 1)
     }
     return index
@@ -168,7 +165,6 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
   }
 
   return {
-    root,
     // The index in memory holds every row. In storage, archived rows live in
     // their own key, so that the main index, which every list reads and every
     // change writes, holds only the board's live tasks.
@@ -214,7 +210,7 @@ export function createBoardStore(storage: ModuleStorageService, root: string): B
         } else {
           const feature = values[key] as Feature | undefined
           if (!feature) continue
-          index.features.push({ id: feature.id, name: feature.name, archived: feature.archived })
+          index.features.push({ id: feature.id, project: feature.project, name: feature.name, archived: feature.archived })
           index.nextFeature = Math.max(index.nextFeature, Number(feature.id.slice(1)) + 1)
         }
         changed = true

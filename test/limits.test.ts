@@ -15,14 +15,14 @@ const HOUR = 3_600_000
 
 test('a task whose CLI is at its limit waits in Ready, says until when, and starts after the reset', async () => {
   const { engine, owner, settled, chats, limits, now, advance, worker } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   const resetsAt = now() + HOUR
   limits.set('claude-code', { limited: true, resetsAt })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
 
   assert.equal(chats().length, 0)
-  const held = await engine.get(ROOT, 't1')
+  const held = await engine.get('t1')
   assert.equal(held.lane, 'ready')
   assert.deepEqual(held.limitWait && { cli: held.limitWait.cli, until: held.limitWait.until }, { cli: 'claude-code', until: resetsAt })
 
@@ -36,14 +36,14 @@ test('a task whose CLI is at its limit waits in Ready, says until when, and star
   worker.launcher.tick()
   await settled()
   assert.equal(chats().length, 1)
-  const started = await engine.get(ROOT, 't1')
+  const started = await engine.get('t1')
   assert.equal(started.lane, 'in_progress')
   assert.equal(started.limitWait, undefined)
 })
 
 test('a task waits on, with the new reset time, when the limit is still reached after the reset', async () => {
   const { engine, owner, settled, chats, limits, now, advance, worker } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'codex' })
+  await engine.setSettings({ pickUpReady: true, cli: 'codex' })
   const first = now() + HOUR
   limits.set('codex', { limited: true, resetsAt: first })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
@@ -54,19 +54,19 @@ test('a task waits on, with the new reset time, when the limit is still reached 
   worker.launcher.tick()
   await settled()
   assert.equal(chats().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitWait?.until, second)
+  assert.equal((await engine.get('t1')).limitWait?.until, second)
 })
 
 test('a limit on one model holds only the tasks on that model', async () => {
   const { engine, owner, settled, chats, limits, now } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   limits.set('claude-code', { limited: true, resetsAt: now() + HOUR }, 'opus')
   await engine.add(ROOT, { title: 'On opus', lane: 'ready', model: 'opus' }, owner)
   await engine.add(ROOT, { title: 'On sonnet', lane: 'ready', model: 'sonnet' }, owner)
   await settled()
   assert.equal(chats().length, 1)
   assert.equal(chats()[0]?.input.model, 'sonnet')
-  assert.ok((await engine.get(ROOT, 't1')).limitWait)
+  assert.ok((await engine.get('t1')).limitWait)
 })
 
 test('a task set to start when the limit resets does not start before it, even with the limit not reached', async () => {
@@ -80,7 +80,7 @@ test('a task set to start when the limit resets does not start before it, even w
   await fake.methods.operate('task.move', { ...ws, id: 't1', lane: 'ready' })
   await settled()
   assert.equal(chats().length, 0)
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.deepEqual(task.start, { kind: 'reset', after: resetsAt + RESET_MARGIN_MS })
 
   // An agent asking for the next task does not get it before its time either.
@@ -117,13 +117,13 @@ test('"when the limit resets" is offered only for CLIs whose limit the app repor
 
 test('after a reset, the number of agents at once still holds for the tasks that waited', async () => {
   const { engine, owner, settled, chats, limits, now, advance, fake, worker } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, maxAgents: 2, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, maxAgents: 2, cli: 'claude-code' })
   const resetsAt = now() + HOUR
   limits.set('claude-code', { limited: true, resetsAt })
   for (const title of ['A', 'B', 'C', 'D']) await engine.add(ROOT, { title, lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 0)
-  assert.equal((await engine.list(ROOT, { lane: 'ready' })).filter((row) => row.limitWait).length, 4)
+  assert.equal((await engine.list({ lane: 'ready' })).filter((row) => row.limitWait).length, 4)
 
   advance(HOUR + RESET_MARGIN_MS)
   limits.set('claude-code', { limited: false, resetsAt: now() + 5 * HOUR })
@@ -132,37 +132,37 @@ test('after a reset, the number of agents at once still holds for the tasks that
   worker.launcher.tick()
   await settled()
   assert.equal(chats().length, 2)
-  assert.deepEqual((await engine.list(ROOT, { lane: 'ready' })).map((row) => row.title), ['C', 'D'])
+  assert.deepEqual((await engine.list({ lane: 'ready' })).map((row) => row.title), ['C', 'D'])
 
   const first = chats()[0]?.summary
   assert.ok(first)
   fake.services.conversations.setStatus(first, 'ready')
   await settled()
   assert.equal(chats().length, 3)
-  const agents = (await engine.list(ROOT)).map((row) => row.holder?.agentId).filter(Boolean)
+  const agents = (await engine.list()).map((row) => row.holder?.agentId).filter(Boolean)
   assert.equal(new Set(agents).size, agents.length, 'no two tasks share a chat, and no task has two')
 })
 
 test('a chat that meets its limit mid-task shows on its task as waiting, until the limit lifts', async () => {
   const { engine, owner, settled, chats, limits, now } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'codex' })
+  await engine.setSettings({ pickUpReady: true, cli: 'codex' })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 1)
   const resetsAt = now() + 2 * HOUR
   limits.set('codex', { limited: true, resetsAt })
   await settled()
-  const waiting = await engine.get(ROOT, 't1')
+  const waiting = await engine.get('t1')
   assert.equal(waiting.lane, 'in_progress')
   assert.equal(waiting.limitWait?.until, resetsAt)
   limits.set('codex', { limited: false, resetsAt: resetsAt + 5 * HOUR })
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).limitWait, undefined)
+  assert.equal((await engine.get('t1')).limitWait, undefined)
 })
 
 test('with no limit service, nothing waits', async () => {
   const { engine, owner, settled, chats } = await setup({ limitClis: [] })
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   await settled()
   assert.equal(chats().length, 1)
@@ -172,7 +172,7 @@ test('with no limit service, nothing waits', async () => {
 
 test('a reset time that passes lifts the limit by the clock, with no new reading from the app', async () => {
   const { engine, owner, settled, chats, limits, now, advance, worker } = await setup()
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   const resetsAt = now() + HOUR
   limits.set('claude-code', { limited: true, resetsAt })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
@@ -200,7 +200,7 @@ test('a start that waits for the limit to reset waits for the soonest reset of t
   await fake.methods.operate('task.add', { ...ws, title: 'A' })
   const answer = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.deepEqual((await engine.get(ROOT, 't1')).start, { kind: 'reset', after: session + RESET_MARGIN_MS })
+  assert.deepEqual((await engine.get('t1')).start, { kind: 'reset', after: session + RESET_MARGIN_MS })
 })
 
 test('the board starts nothing until the app has answered its first reading of the limits', async () => {
@@ -215,7 +215,7 @@ test('the board starts nothing until the app has answered its first reading of t
         }),
     }),
   })
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   // The worker is waiting for the reading; nothing has started.
   await new Promise((resolve) => setTimeout(resolve, 10))
@@ -224,12 +224,12 @@ test('the board starts nothing until the app has answered its first reading of t
   ;(answer as () => void)()
   await settled()
   assert.equal(chats().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitWait?.cli, 'claude-code')
+  assert.equal((await engine.get('t1')).limitWait?.cli, 'claude-code')
 })
 
 test('without limits:read, nothing waits, and a start at the reset is refused with a sentence', async () => {
   const { fake, engine, owner, settled, chats } = await setup({ withhold: ['limits:read'] })
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   fake.services.usageLimits.limit('claude-code', Date.UTC(2026, 11, 7, 12, 0))
   await fake.methods.operate('task.add', { ...ws, title: 'A' })
   const refused = await fake.methods.operate('task.set-start', { ...ws, id: 't1', start: { kind: 'reset' } })
@@ -244,7 +244,7 @@ test('a first reading of the limits that never comes holds nothing up for long, 
     usageLimitsService: (service) => ({ ...service, get: () => new Promise(() => {}) }),
     limitsReadyTimeout: 50,
   })
-  await engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await engine.add(ROOT, { title: 'A', lane: 'ready' }, owner)
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([

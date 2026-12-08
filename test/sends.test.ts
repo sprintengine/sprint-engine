@@ -27,7 +27,7 @@ async function within<T>(ms: number, work: Promise<T>, what: string): Promise<T>
 /** A board whose own chat holds t1, with every send to a chat held until the test releases it. */
 async function held() {
   const board = await setup({ holdSends: true })
-  await board.engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await board.engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, board.owner)
   await board.settled()
   const record = board.chats()[0]
@@ -49,18 +49,18 @@ test('a message to carry on after a limit does not hold up the queue while the c
   worker.launcher.tick()
   await within(1000, queue(), 'the check after the reset')
   assert.equal(heldSends(), 1)
-  const pending = await engine.get(ROOT, 't1')
+  const pending = await engine.get('t1')
   assert.ok(pending.limitStop?.sending, 'the resume is marked as on its way before BuildDog answers')
   assert.equal(pending.limitStop?.outcome, undefined)
 
   // A merge is heard while the chat's turn still runs.
   pullRequests.merge(PR)
   await within(1000, queue(), 'the merge')
-  assert.equal((await engine.get(ROOT, 't2')).lane, 'done')
+  assert.equal((await engine.get('t2')).lane, 'done')
 
   releaseSends()
   await settled()
-  const resumed = await engine.get(ROOT, 't1')
+  const resumed = await engine.get('t1')
   assert.equal(resumed.limitStop?.outcome, 'resumed')
   assert.equal(resumed.limitStop?.sending, undefined)
   assert.equal(fake.services.conversations.get(ref)?.sent.length, 1)
@@ -71,10 +71,10 @@ test('telling a chat that a task was taken away does not hold up the queue', asy
   // The same chat records a second task that it is doing.
   const added = await fake.tools.call('sprint_add', { title: 'Second', lane: 'in_progress' }, asChat(ref))
   assert.notEqual(added.isError, true)
-  await engine.move(ROOT, 't2', 'triage', 0, owner)
+  await engine.move('t2', 'triage', 0, owner)
   await within(1000, queue(), 'the stop of the task taken away')
   assert.equal(heldSends(), 1)
-  assert.equal((await engine.get(ROOT, 't2')).stopping, undefined)
+  assert.equal((await engine.get('t2')).stopping, undefined)
   releaseSends()
   await settled()
 })
@@ -100,7 +100,7 @@ test('a send back that the chat refuses at once still says so', async () => {
       }),
     },
   })
-  await board.engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await board.engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, board.owner)
   await board.settled()
   const record = board.chats()[0]

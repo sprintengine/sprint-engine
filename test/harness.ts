@@ -118,11 +118,11 @@ export async function setup(options: SetupOptions = {}) {
     // How long a send back waits for the chat to take the note: short, so a held send does not slow the tests.
     sendWait: 20,
   })
-  // The board's surface was opened once, which registers the board.
-  await worker.boards.rootFor('ws-app')
+  // The board was opened once from the project, which remembers the project.
+  await worker.projects.projectFor('ws-app')
   await worker.engine.rememberHome(ROOT, 'ws-app', true)
   const boardCli = options.boardCli === undefined ? 'claude-code' : options.boardCli
-  if (boardCli) await worker.engine.setSettings(ROOT, { cli: boardCli })
+  if (boardCli) await worker.engine.setSettings({ cli: boardCli })
   return {
     fake,
     worker,
@@ -206,5 +206,5 @@ export async function reopen(first: Awaited<ReturnType<typeof setup>>, closedFor
   first.worker.launcher.stop()
   const store = first.fake.services.storage
   const copy = (root?: string) => Object.fromEntries(store.keys(root).map((key) => [key, store.peek(key, root)]))
-  return setup({ ...options, clock: first.now() + closedFor, storage: { global: copy(), workspaces: { [ROOT]: copy(ROOT) } } })
+  return setup({ ...options, clock: first.now() + closedFor, storage: { global: copy() } })
 }

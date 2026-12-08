@@ -16,13 +16,13 @@ const CONTINUE = /The plan limit that stopped this chat has reset\. Carry on wit
 /** A board whose chat works on t1, and the levers of a limit that stops that chat. */
 async function working(options: Parameters<typeof setup>[0] = {}) {
   const board = await setup(options)
-  await board.engine.setSettings(ROOT, { pickUpReady: true, cli: 'claude-code' })
+  await board.engine.setSettings({ pickUpReady: true, cli: 'claude-code' })
   await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, board.owner)
   await board.settled()
   const record = board.chats()[0]
   assert.ok(record)
   const ref: ModuleConversationRef = { workspaceId: record.summary.workspaceId, agentId: record.summary.agentId }
-  assert.equal((await board.engine.get(ROOT, 't1')).lane, 'in_progress')
+  assert.equal((await board.engine.get('t1')).lane, 'in_progress')
   const conversations = board.fake.services.conversations
   const resetsAt = board.now() + HOUR
   const hitAt = board.now()
@@ -47,7 +47,7 @@ async function working(options: Parameters<typeof setup>[0] = {}) {
 test('a chat that a limit stopped is told once to carry on after the reset, and the task’s log says so', async () => {
   const { engine, stop, reset, sent, worker, settled, advance } = await working()
   await stop()
-  const waiting = await engine.get(ROOT, 't1')
+  const waiting = await engine.get('t1')
   assert.equal(waiting.limitStop?.outcome, undefined)
   assert.equal(waiting.limitStop?.cli, 'claude-code')
 
@@ -60,7 +60,7 @@ test('a chat that a limit stopped is told once to carry on after the reset, and 
   await settled()
   assert.equal(sent().length, 1)
   assert.match(sent()[0] ?? '', CONTINUE)
-  const resumed = await engine.get(ROOT, 't1')
+  const resumed = await engine.get('t1')
   assert.equal(resumed.lane, 'in_progress')
   assert.equal(resumed.limitStop?.outcome, 'resumed')
   assert.match(resumed.log.at(-1)?.text ?? '', /The limit has reset, so the board told the chat to carry on/)
@@ -83,7 +83,7 @@ test('a later stop of the same chat is resumed again after its own reset', async
   fake.services.usageLimits.limit('claude-code', second)
   conversations.setUsageLimit(ref, { cli: 'claude-code', limit: 'session', resetsAt: second, hitAt: now(), resumeAt: null })
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  assert.equal((await engine.get('t1')).limitStop?.outcome, undefined)
   advance(HOUR + RESET_MARGIN_MS)
   conversations.setUsageLimit(ref, null)
   worker.launcher.tick()
@@ -99,7 +99,7 @@ test('the board waits while a later window still holds the chat back', async () 
   fake.services.usageLimits.set({ cli: 'claude-code', windows: [{ id: 'seven_day', status: 'rejected', resetsAt: weekly }] })
   await reset()
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.heldUntil, weekly)
+  assert.equal((await engine.get('t1')).limitStop?.heldUntil, weekly)
   // The checks in between, after the chat's notice lapsed at the first reset, keep waiting.
   for (let i = 0; i < 3; i += 1) {
     advance(HOUR)
@@ -107,7 +107,7 @@ test('the board waits while a later window still holds the chat back', async () 
     await settled()
   }
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  assert.equal((await engine.get('t1')).limitStop?.outcome, undefined)
   // The later window resets, but the margin after it has not passed yet.
   advance(weekly + RESET_MARGIN_MS - 1 - now())
   worker.launcher.tick()
@@ -122,7 +122,7 @@ test('the board waits while a later window still holds the chat back', async () 
 test('a chat that BuildDog resumes itself is left to BuildDog', async () => {
   const { engine, stop, reset, sent, resetsAt } = await working()
   await stop({ resumeAt: resetsAt + 60_000 })
-  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+  assert.equal((await engine.get('t1')).limitStop, undefined)
   await reset()
   assert.equal(sent().length, 0)
 })
@@ -136,7 +136,7 @@ test('a chat that the owner wrote to before the reset is not told to carry on', 
   await settled()
   conversations.setStatus(ref, 'ready')
   await settled()
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.limitStop?.outcome, 'carried_on')
   assert.match(task.log.at(-1)?.text ?? '', /went away before the limit reset/)
   advance(HOUR + RESET_MARGIN_MS)
@@ -152,7 +152,7 @@ test('a chat that is no longer running when the limit resets is not brought back
   await settled()
   await reset()
   assert.equal(sent().length, 0)
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.limitStop?.outcome, 'stopped')
   assert.match(task.log.at(-1)?.text ?? '', /the chat was no longer running when the limit reset/)
   assert.doesNotMatch(task.log.at(-1)?.text ?? '', /owner/)
@@ -161,10 +161,10 @@ test('a chat that is no longer running when the limit resets is not brought back
 test('a task that left In progress is not resumed', async () => {
   const { engine, owner, stop, reset, sent } = await working()
   await stop()
-  await engine.review(ROOT, 't1', 'Is this the right approach?', owner)
+  await engine.review('t1', 'Is this the right approach?', owner)
   await reset()
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+  assert.equal((await engine.get('t1')).limitStop, undefined)
 })
 
 test('after the app was closed through the reset, the chat is told to carry on when it opens', async () => {
@@ -181,7 +181,7 @@ test('after the app was closed through the reset, the chat is told to carry on w
   const sent = next.fake.services.conversations.get(ref)?.sent ?? []
   assert.equal(sent.length, 1)
   assert.match(sent[0] ?? '', CONTINUE)
-  const task = await next.engine.get(ROOT, 't1')
+  const task = await next.engine.get('t1')
   assert.deepEqual([task.limitStop?.hitAt, task.limitStop?.resetsAt, task.limitStop?.outcome], [hitAt, resetsAt, 'resumed'])
 })
 
@@ -190,7 +190,7 @@ test('without limits:read, the board cannot see a chat’s limit and sends nothi
   await stop()
   await reset()
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+  assert.equal((await engine.get('t1')).limitStop, undefined)
 })
 
 test('a chat that the app has not listed yet after it starts is waited for, not given up on', async () => {
@@ -199,14 +199,14 @@ test('a chat that the app has not listed yet after it starts is waited for, not 
   const { ref } = first
   const next = await reopen(first, HOUR + RESET_MARGIN_MS)
   await next.settled()
-  assert.equal((await next.engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  assert.equal((await next.engine.get('t1')).limitStop?.outcome, undefined)
   // The chat's workspace loads, and the next check finds the chat.
   next.fake.services.conversations.restore({ ...ref, status: 'absent', cli: 'claude-code' })
   next.worker.launcher.tick()
   await next.settled()
   const sent = next.fake.services.conversations.get(ref)?.sent ?? []
   assert.equal(sent.length, 1)
-  assert.equal((await next.engine.get(ROOT, 't1')).limitStop?.outcome, 'resumed')
+  assert.equal((await next.engine.get('t1')).limitStop?.outcome, 'resumed')
 })
 
 test('a resume is claimed on the task as it is stored, not on what the check read before', async () => {
@@ -227,17 +227,17 @@ test('a resume is claimed on the task as it is stored, not on what the check rea
   })
   await stop()
   during = async () => {
-    await engine.move(ROOT, 't1', 'in_review', 0, owner)
-    await engine.move(ROOT, 't1', 'in_progress', 0, owner)
+    await engine.move('t1', 'in_review', 0, owner)
+    await engine.move('t1', 'in_progress', 0, owner)
   }
   await reset()
   assert.equal(sent().length, 0)
-  assert.equal((await engine.get(ROOT, 't1')).limitStop, undefined)
+  assert.equal((await engine.get('t1')).limitStop, undefined)
 })
 
 test('a resume waits for a free place among the agents at once, and goes ahead of new starts from Ready', async () => {
   const { engine, owner, stop, reset, sent, chats, settled, fake, ref, worker, releaseSends, heldSends } = await working({ holdSends: true })
-  await engine.setSettings(ROOT, { maxAgents: 1 })
+  await engine.setSettings({ maxAgents: 1 })
   // The chat that the limit stopped gives up its place, so the next Ready task starts, on a CLI that is not limited.
   await stop()
   await engine.add(ROOT, { title: 'B', lane: 'ready', cli: 'codex' }, owner)
@@ -251,7 +251,7 @@ test('a resume waits for a free place among the agents at once, and goes ahead o
   // The limit resets while the other chat works: the resume waits, and its card says so.
   await reset()
   assert.equal(sent().length, 0)
-  const row = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  const row = (await engine.list()).find((each) => each.id === 't1')
   assert.ok(row?.limitStop?.waitsForAgent)
   assert.equal(supportingLine(row), 'Waits for a free agent')
 
@@ -261,8 +261,8 @@ test('a resume waits for a free place among the agents at once, and goes ahead o
   assert.equal(sent().length, 1)
   assert.equal(heldSends(), 1)
   assert.equal(chats().length, 2)
-  assert.equal((await engine.get(ROOT, 't3')).lane, 'ready')
-  const resumed = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  assert.equal((await engine.get('t3')).lane, 'ready')
+  const resumed = (await engine.list()).find((each) => each.id === 't1')
   assert.equal(resumed?.limitStop?.waitsForAgent, undefined)
   assert.notEqual(supportingLine(resumed as NonNullable<typeof resumed>), 'Waits for a free agent')
 
@@ -282,7 +282,7 @@ test('a chat that holds two tasks gets one message that names both, and both tas
   assert.match(sent()[0] ?? '', /t1/)
   assert.match(sent()[0] ?? '', /t2/)
   for (const id of ['t1', 't2']) {
-    const task = await engine.get(ROOT, id)
+    const task = await engine.get(id)
     assert.equal(task.limitStop?.outcome, 'resumed', id)
     assert.match(task.log.at(-1)?.text ?? '', /told the chat to carry on/, id)
   }
@@ -295,7 +295,7 @@ test('a stop that said no reset time is resumed only once a newer reading shows 
   conversations.setStatus(ref, 'ready')
   conversations.setUsageLimit(ref, { cli: 'claude-code', limit: null, resetsAt: null, hitAt, resumeAt: null })
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.resetsAt, null)
+  assert.equal((await engine.get('t1')).limitStop?.resetsAt, null)
 
   // A reading from before the stop says that nothing is limited: that proves nothing about now.
   advance(3 * 60_000)
@@ -333,7 +333,7 @@ test('a resume that comes straight back with a new stop is not resumed again unt
   advance(1_000)
   releaseSends()
   await board.settled()
-  const bounced = await engine.get(ROOT, 't1')
+  const bounced = await engine.get('t1')
   assert.equal(bounced.limitStop?.hitAt, hitAt)
   assert.equal(bounced.limitStop?.afterResume, true)
 
@@ -356,7 +356,7 @@ test('a notice that went away before the reset, such as one the owner dismissed,
   // The owner dismissed BuildDog's notice; the chat stays idle.
   conversations.setUsageLimit(ref, null)
   await settled()
-  const task = await engine.get(ROOT, 't1')
+  const task = await engine.get('t1')
   assert.equal(task.limitStop?.outcome, 'carried_on')
   assert.match(task.log.at(-1)?.text ?? '', /BuildDog’s notice .* went away before the limit reset, so the board left the chat alone/)
   advance(HOUR + RESET_MARGIN_MS)
@@ -370,7 +370,7 @@ test('a chat that works while the same notice is still on it has not carried on,
   await stop()
   conversations.setStatus(ref, 'active')
   await settled()
-  assert.equal((await engine.get(ROOT, 't1')).limitStop?.outcome, undefined)
+  assert.equal((await engine.get('t1')).limitStop?.outcome, undefined)
   conversations.setStatus(ref, 'ready')
   await settled()
   await reset()
@@ -379,17 +379,17 @@ test('a chat that works while the same notice is still on it has not carried on,
 
 test('a resume that waited for a place and meets the limit again waits for the limit, and its card no longer says it waits for an agent', async () => {
   const { engine, owner, stop, reset, settled, fake, worker, now } = await working()
-  await engine.setSettings(ROOT, { maxAgents: 1 })
+  await engine.setSettings({ maxAgents: 1 })
   await stop()
   await engine.add(ROOT, { title: 'B', lane: 'ready', cli: 'codex' }, owner)
   await settled()
   await reset()
-  assert.ok((await engine.get(ROOT, 't1')).limitStop?.waitsForAgent)
+  assert.ok((await engine.get('t1')).limitStop?.waitsForAgent)
 
   fake.services.usageLimits.limit('claude-code', now() + HOUR)
   worker.launcher.tick()
   await settled()
-  const row = (await engine.list(ROOT)).find((each) => each.id === 't1')
+  const row = (await engine.list()).find((each) => each.id === 't1')
   assert.ok(row)
   assert.equal(row.limitStop?.waitsForAgent, undefined)
   assert.notEqual(supportingLine(row), 'Waits for a free agent')
@@ -415,7 +415,7 @@ test('a resumed turn that works for hours before it meets the limit again is res
   advance(1_000)
   releaseSends()
   await board.settled()
-  const stopped = await engine.get(ROOT, 't1')
+  const stopped = await engine.get('t1')
   assert.equal(stopped.limitStop?.hitAt, hitAt)
   assert.equal(stopped.limitStop?.afterResume, undefined)
 

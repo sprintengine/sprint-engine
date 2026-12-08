@@ -74,6 +74,35 @@ test('a chat in a worktree reaches the same board as the main checkout', async (
   assert.equal(textOf(await call('sprint_list', {}, chat('agent-c', 'ws-other'))), 'No tasks match.')
 })
 
+test('one board holds every project: each chat lists and takes its own project\'s tasks, and reads any task by id', async () => {
+  const { call, fake } = setup()
+  await call('sprint_add', { title: 'App work', feature: 'Search' })
+  await call('sprint_add', { title: 'Other work', feature: 'Search' }, chat('agent-c', 'ws-other'))
+  assert.match(textOf(await call('sprint_list', {})), /^t1 \[Triage\] App work; feature Search$/)
+  assert.match(textOf(await call('sprint_list', {}, chat('agent-c', 'ws-other'))), /^t2 \[Triage\] Other work; feature Search$/)
+  // Ids are unique on the board, so a chat reads and notes on any task by its id.
+  assert.match(textOf(await call('sprint_get', { id: 't2' })), /# t2 Other work/)
+  assert.equal((await call('sprint_note', { id: 't2', text: 'Seen from the app.' })).isError, undefined)
+  // Each project has its own feature of the same name.
+  const index = fake.services.storage.peek('index') as { features: Array<{ id: string; project: string; name: string }> }
+  assert.deepEqual(
+    index.features.map((feature) => [feature.id, feature.project, feature.name]),
+    [
+      ['f1', ROOT, 'Search'],
+      ['f2', '/Users/dev/projects/other', 'Search'],
+    ],
+  )
+})
+
+test('a chat never takes another project\'s task, and its next Ready task is its own project\'s', async () => {
+  const { call, fake } = setup()
+  await call('sprint_add', { title: 'Other work' }, chat('agent-c', 'ws-other'))
+  const board = fake.services.storage.peek('index') as { rows: Array<{ id: string; project: string }> }
+  assert.deepEqual(board.rows.map((row) => row.project), ['/Users/dev/projects/other'])
+  refused(await call('sprint_take', { id: 't1' }), /belongs to another project/)
+  assert.match(textOf(await call('sprint_take', {})), /No task of this project is Ready/)
+})
+
 test('sprint_add with in_progress makes the calling chat the holder', async () => {
   const { call } = setup()
   await call('sprint_add', { title: 'Doing it', lane: 'in_progress' }, chat('agent-a'))
@@ -97,7 +126,7 @@ test('two chats calling sprint_take at once: one holds the task and the other is
   const results = [a, b]
   assert.equal(results.filter((result) => !result.isError).length, 1)
   refused(results.find((result) => result.isError) as McpToolResult, /Only a Ready task can be taken/)
-  const record = storage.peek('task.t1', ROOT) as { holder: { agentId: string } }
+  const record = storage.peek('task.t1') as { holder: { agentId: string } }
   assert.ok(['agent-a', 'agent-b'].includes(record.holder.agentId))
 })
 
@@ -105,7 +134,7 @@ test('sprint_take with no task Ready says so plainly', async () => {
   const { call } = setup()
   const result = await call('sprint_take', {})
   assert.equal(result.isError, undefined)
-  assert.match(textOf(result), /No task is Ready/)
+  assert.match(textOf(result), /No task of this project is Ready/)
 })
 
 test('a call that BuildDog did not verify may list, read and add to Triage, and nothing more', async () => {

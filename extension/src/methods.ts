@@ -9,10 +9,9 @@
 
 import type { MainHost, ModuleMethodAnswer, ModuleMethodContract, ModuleMethodRegistration } from '@builddog/extension-sdk'
 
-import type { Boards } from './boards'
 import type { Engine, FeatureView } from './engine'
 import { OpError } from './errors'
-import { boardKey, type Launcher, RESET_MARGIN_MS } from './launcher'
+import { type Launcher, RESET_MARGIN_MS } from './launcher'
 import {
   type BoardSettings,
   type Feature,
@@ -26,6 +25,7 @@ import {
   type Task,
   type TaskRow,
 } from './model'
+import type { Projects } from './projects'
 import type { LimitSource, PullRequestSource } from './sources'
 import { StoreError } from './store'
 import * as read from './validate'
@@ -103,7 +103,7 @@ const STOP_WAIT_MS = 5_000
 
 export type MethodDeps = {
   engine: Engine
-  boards: Boards
+  projects: Projects
   launcher: Launcher
   limits: LimitSource
   pullRequests: PullRequestSource
@@ -112,7 +112,7 @@ export type MethodDeps = {
 }
 
 export function createMethods(deps: MethodDeps) {
-  const { engine, boards, launcher } = deps
+  const { engine, projects, launcher } = deps
 
   // Wraps a reader that throws InputError into the validator BuildDog wants,
   // and a handler that throws OpError into a refusal.
@@ -135,9 +135,9 @@ export function createMethods(deps: MethodDeps) {
       handler: async (params, context): Promise<ModuleMethodAnswer<C>> => {
         try {
           const workspaceId = (params as Ws).workspaceId
-          const root = await boards.rootFor(workspaceId)
-          await engine.rememberHome(root, workspaceId, true)
-          return { ok: true, result: await handler(root, params, context.commandId) }
+          const project = await projects.projectFor(workspaceId)
+          await engine.rememberHome(project, workspaceId, true)
+          return { ok: true, result: await handler(project, params, context.commandId) }
         } catch (error) {
           if (error instanceof OpError) return { ok: false, code: error.code, message: error.message } as ModuleMethodAnswer<C>
           if (error instanceof StoreError) return { ok: false, code: 'storage', message: error.message } as ModuleMethodAnswer<C>
@@ -149,7 +149,7 @@ export function createMethods(deps: MethodDeps) {
   }
 
   const id = (input: read.Fields) => read.taskId(input) as string
-  const changed = (root: string) => deps.emit('board.changed', { board: boardKey(root) })
+  const changed = () => deps.emit('board.changed', {})
 
   const readStart = (value: unknown): StartInput => {
     if (value === null) return null
@@ -169,13 +169,13 @@ export function createMethods(deps: MethodDeps) {
       return includeArchived === undefined ? {} : { includeArchived }
     }, async (root, params) => {
       const [rows, features, settings, activity] = await Promise.all([
-        engine.list(root, { includeArchived: params.includeArchived ?? false }),
+        engine.list({ project: root, includeArchived: params.includeArchived ?? false }),
         engine.features(root),
-        engine.settings(root),
-        launcher.activity(root),
+        engine.settings(),
+        launcher.activity(),
       ])
       return {
-        board: boardKey(root),
+        board: 'board',
         project: root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || root,
         lanes: LANES.map((lane) => ({ lane, title: LANE_TITLES[lane], tasks: rows.filter((row) => row.lane === lane) })),
         features,
@@ -187,15 +187,15 @@ export function createMethods(deps: MethodDeps) {
     }),
 
     'board.archived': method<SprintMethods['board.archived']>('read', [], () => ({}), async (root) =>
-      (await engine.list(root, { includeArchived: true })).filter((row) => row.archived).sort((a, b) => b.updatedAt - a.updatedAt),
+      (await engine.list({ project: root, includeArchived: true })).filter((row) => row.archived).sort((a, b) => b.updatedAt - a.updatedAt),
     ),
 
-    'task.get': method<SprintMethods['task.get']>('read', ['id'], (input) => ({ id: id(input) }), (root, params) =>
-      engine.get(root, params.id),
+    'task.get': method<SprintMethods['task.get']>('read', ['id'], (input) => ({ id: id(input) }), (_project, params) =>
+      engine.get(params.id),
     ),
 
-    'task.detail': method<SprintMethods['task.detail']>('read', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
-      const task = await engine.get(root, params.id)
+    'task.detail': method<SprintMethods['task.detail']>('read', ['id'], (input) => ({ id: id(input) }), async (_project, params) => {
+      const task = await engine.get(params.id)
       const closed = task.links
         .filter((link) => link.kind === 'pull_request' && !task.merged?.includes(normaliseUrl(link.url)) && deps.pullRequests.closed(normaliseUrl(link.url)))
         .map((link) => link.url)
@@ -249,9 +249,9 @@ export function createMethods(deps: MethodDeps) {
         if (feature !== undefined) result.feature = feature
       }
       return result
-    }, (root, params) => {
+    }, (_project, params) => {
       const { workspaceId: _ws, id: taskId, ...input } = params
-      return engine.edit(root, taskId, input, { kind: 'owner' })
+      return engine.edit(taskId, input, { kind: 'owner' })
     }),
 
     'task.move': method<SprintMethods['task.move']>('operate', ['id', 'lane', 'index', 'from'], (input) => {
@@ -260,69 +260,69 @@ export function createMethods(deps: MethodDeps) {
       const index = read.integer(input, 'index', 0, 100_000)
       const from = read.lane(input, 'from')
       return { id: id(input), lane, ...(index === undefined ? {} : { index }), ...(from ? { from } : {}) }
-    }, (root, params) => engine.move(root, params.id, params.lane, params.index, { kind: 'owner' }, params.from)),
+    }, (_project, params) => engine.move(params.id, params.lane, params.index, { kind: 'owner' }, params.from)),
 
     'task.archive': method<SprintMethods['task.archive']>('operate', ['id', 'archived'], (input) => {
       const archived = read.bool(input, 'archived')
       if (archived === undefined) throw new read.InputError('"archived" is required.')
       return { id: id(input), archived }
-    }, (root, params) => engine.archive(root, params.id, params.archived, { kind: 'owner' })),
+    }, (_project, params) => engine.archive(params.id, params.archived, { kind: 'owner' })),
 
-    'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (root, params) => {
+    'task.delete': method<SprintMethods['task.delete']>('operate', ['id'], (input) => ({ id: id(input) }), async (_project, params) => {
       // A task that is not archived yet is archived first, which stops the
       // chat that the board started for it. The delete waits a little for
       // that stop, because the record is what names the chat to stop. A chat
       // that the board is still starting for the task finds it archived when
       // it is ready, and is stopped then, so the delete waits for that too.
-      let task = await engine.get(root, params.id)
-      if (!task.archived) task = await engine.archive(root, params.id, true, { kind: 'owner' })
+      let task = await engine.get(params.id)
+      if (!task.archived) task = await engine.archive(params.id, true, { kind: 'owner' })
       let timer: ReturnType<typeof setTimeout> | undefined
       const deadline = new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))
-      await Promise.race([launcher.beforeTake(root, params.id), deadline])
+      await Promise.race([launcher.beforeTake(params.id), deadline])
       if (task.stopping?.length) {
-        launcher.pump(root)
+        launcher.pump()
         await Promise.race([launcher.settled(), deadline])
       }
       clearTimeout(timer)
-      const deleted = await engine.deleteArchived(root, params.id)
-      changed(root)
+      const deleted = await engine.deleteArchived(params.id)
+      changed()
       return deleted
     }),
 
     'task.note': method<SprintMethods['task.note']>('operate', ['id', 'text'], (input) => ({
       id: id(input),
       text: (read.text(input, 'text', { max: LIMITS.note, required: true }) as string).trim(),
-    }), (root, params) => engine.note(root, params.id, params.text, { kind: 'owner' })),
+    }), (_project, params) => engine.note(params.id, params.text, { kind: 'owner' })),
 
     'task.link': method<SprintMethods['task.link']>('operate', ['id', 'kind', 'url', 'title'], (input) => {
       // The owner may link a chat by the app's own address; agents may not.
       const link = read.link({ kind: input.kind, url: input.url, ...(input.title === undefined ? {} : { title: input.title }) }, 'link', true)
       return { id: id(input), ...link }
-    }, (root, params) =>
-      engine.link(root, params.id, { kind: read.linkKind(params.kind, 'kind'), url: params.url, ...(params.title ? { title: params.title } : {}) }, { kind: 'owner' }),
+    }, (_project, params) =>
+      engine.link(params.id, { kind: read.linkKind(params.kind, 'kind'), url: params.url, ...(params.title ? { title: params.title } : {}) }, { kind: 'owner' }),
     ),
 
     'task.send-back': method<SprintMethods['task.send-back']>('operate', ['id', 'note'], (input) => ({
       id: id(input),
       note: (read.text(input, 'note', { max: LIMITS.note, required: true }) as string).trim(),
-    }), (root, params, commandId) => launcher.sendBack(root, params.id, params.note, commandId)),
+    }), (_project, params, commandId) => launcher.sendBack(params.id, params.note, commandId)),
 
     'task.set-start': method<SprintMethods['task.set-start']>('operate', ['id', 'start'], (input) => {
       if (!('start' in input)) throw new read.InputError('"start" is required: null, a time, or the limit’s reset.')
       return { id: id(input), start: readStart(input.start) }
-    }, async (root, params) => {
+    }, async (_project, params) => {
       const start = params.start
-      if (start === null) return engine.setStart(root, params.id, null)
-      const [task, settings] = await Promise.all([engine.get(root, params.id), engine.settings(root)])
+      if (start === null) return engine.setStart(params.id, null)
+      const [task, settings] = await Promise.all([engine.get(params.id), engine.settings()])
       const cli = task.cli ?? settings.cli
       const model = task.model ?? settings.model
       // The board starts a task at its time only on a CLI whose limit it can check.
       if (!cli) throw new OpError('invalid', 'Choose a CLI for this task, or a default CLI for the board, before you give it a start.')
-      if (start.kind === 'now') return engine.setStart(root, params.id, { kind: 'at', at: deps.now() })
+      if (start.kind === 'now') return engine.setStart(params.id, { kind: 'at', at: deps.now() })
       if (start.kind === 'at') {
         // A minute's grace, because a moment is chosen on a whole minute.
         if (start.at < deps.now() - 60_000) throw new OpError('invalid', 'Choose a moment that is not in the past.')
-        return engine.setStart(root, params.id, { kind: 'at', at: start.at })
+        return engine.setStart(params.id, { kind: 'at', at: start.at })
       }
       if (!deps.limits.current(cli, model).known) {
         throw new OpError('invalid', 'BuildDog does not report a plan limit for this task’s CLI, so it cannot wait for the limit to reset.')
@@ -330,14 +330,14 @@ export function createMethods(deps: MethodDeps) {
       const resetsAt = deps.limits.current(cli, model).resetsAt
       if (resetsAt === null) throw new OpError('invalid', 'BuildDog does not know yet when this CLI’s limit resets. Try again later.')
       const rule: StartRule = { kind: 'reset', after: resetsAt + RESET_MARGIN_MS }
-      return engine.setStart(root, params.id, rule)
+      return engine.setStart(params.id, rule)
     }),
 
     'task.set-agent': method<SprintMethods['task.set-agent']>('operate', ['id', 'cli', 'model'], (input) => {
       const cli = read.agentId(input, 'cli')
       const model = read.agentId(input, 'model')
       return { id: id(input), cli: cli ?? null, model: model ?? null }
-    }, (root, params) => engine.setAgent(root, params.id, params.cli, params.model)),
+    }, (_project, params) => engine.setAgent(params.id, params.cli, params.model)),
 
     'feature.list': method<SprintMethods['feature.list']>('read', [], () => ({}), (root) => engine.features(root)),
 
@@ -347,7 +347,7 @@ export function createMethods(deps: MethodDeps) {
       return { name, ...(body ? { body } : {}) }
     }, async (root, params) => {
       const feature = await engine.addFeature(root, params.name, params.body ?? '')
-      changed(root)
+      changed()
       return feature
     }),
 
@@ -358,14 +358,14 @@ export function createMethods(deps: MethodDeps) {
       const archived = read.bool(input, 'archived')
       if (name !== undefined && name.length === 0) throw new read.InputError('"name" must not be empty.')
       return { id: featureId, ...(name === undefined ? {} : { name }), ...(body === undefined ? {} : { body }), ...(archived === undefined ? {} : { archived }) }
-    }, async (root, params) => {
+    }, async (_project, params) => {
       const { workspaceId: _ws, id: featureId, ...input } = params
-      const feature = await engine.editFeature(root, featureId, input)
-      changed(root)
+      const feature = await engine.editFeature(featureId, input)
+      changed()
       return feature
     }),
 
-    'settings.get': method<SprintMethods['settings.get']>('read', [], () => ({}), (root) => engine.settings(root)),
+    'settings.get': method<SprintMethods['settings.get']>('read', [], () => ({}), () => engine.settings()),
 
     'settings.set': method<SprintMethods['settings.set']>('operate', ['pickUpReady', 'maxAgents', 'cli', 'model'], (input) => {
       const result: Omit<SprintMethods['settings.set']['params'], 'workspaceId'> = {}
@@ -378,12 +378,12 @@ export function createMethods(deps: MethodDeps) {
       if (cli !== undefined) result.cli = cli
       if (model !== undefined) result.model = model
       return result
-    }, async (root, params) => {
+    }, async (_project, params) => {
       const { workspaceId: _ws, ...patch } = params
-      const settings = await engine.setSettings(root, patch)
-      changed(root)
+      const settings = await engine.setSettings(patch)
+      changed()
       // Turning pick-up on, or allowing more agents, may start waiting tasks.
-      launcher.pump(root)
+      launcher.pump()
       return settings
     }),
   }

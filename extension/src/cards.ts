@@ -6,7 +6,7 @@
 import type { IconName } from '@builddog/extension-sdk/components'
 
 import type { BoardView } from './methods'
-import { LANES, type Lane, oneLine, type TaskRow } from './model'
+import { type Lane, oneLine, type TaskRow } from './model'
 
 /** How each lane looks: its lifecycle glyph, and what it says when it is empty. */
 export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {
@@ -60,97 +60,6 @@ export function hiddenWords(lane: Lane, hidden: number): string {
   const one = hidden === 1
   const which = lane === 'done' ? 'older' : 'more'
   return `${hidden} ${which} ${one ? 'task is' : 'tasks are'} not shown.`
-}
-
-/** A move that the panel sent to the worker, with the place it asked for among all of the lane's tasks. */
-export type PendingMove = {
-  seq: number
-  id: string
-  lane: Lane
-  /** The place among all of the lane's tasks; none for Done, which is drawn newest first. */
-  index?: number
-  /** When the person made the move: a card moved into Done is drawn as its newest. */
-  at: number
-  /** The lane that the person saw the task in, when the move only makes sense from there, as Done does from review. */
-  from?: Lane
-  /** How many board reads had started when the worker answered; a later read shows the move. */
-  settledAt?: number
-}
-
-/** A task that the quick-add field sent to the worker, drawn until the worker's board has it. */
-export type PendingAdd = {
-  /** The card's id until the worker gives the task one. It can never look like a task id. */
-  id: string
-  /** Names the add in `task.add`; the saved task's row carries it until the task next changes. */
-  token: string
-  title: string
-  featureId?: string
-  /** The id that the worker gave the task, once it answered. */
-  taskId?: string
-  settledAt?: number
-}
-
-/** Whether the worker's board already holds the task that an add made: by its token, or by the id that the worker answered. */
-export function addIsIn(view: BoardView, add: PendingAdd): boolean {
-  return view.lanes.some((lane) => lane.tasks.some((row) => row.addToken === add.token || (add.taskId !== undefined && row.id === add.taskId)))
-}
-
-export type Lanes = Record<Lane, TaskRow[]>
-
-const isLane = (value: string): value is Lane => (LANES as readonly string[]).includes(value)
-
-/** The lanes as the board draws them: the worker's board, the adds still on their way, then each pending move in order. */
-export function drawnLanes(view: BoardView, moves: readonly PendingMove[], adds: readonly PendingAdd[]): Lanes {
-  const lanes = Object.fromEntries(LANES.map((lane) => [lane, [] as TaskRow[]])) as Lanes
-  for (const { lane, tasks } of view.lanes) if (isLane(lane)) lanes[lane] = [...tasks]
-  for (const add of adds) {
-    // The worker pushes board.changed before it answers the add, so a read
-    // can hold the saved task while the add is still pending.
-    if (addIsIn(view, add)) continue
-    lanes.triage.push({
-      id: add.id,
-      title: add.title,
-      lane: 'triage',
-      order: Number.MAX_SAFE_INTEGER,
-      archived: false,
-      pullRequests: [],
-      updatedAt: 0,
-      ...(add.featureId ? { featureId: add.featureId } : {}),
-    })
-  }
-  for (const move of moves) applyMove(lanes, move)
-  return lanes
-}
-
-/** Takes the card out of whichever lane holds it, found by its id, and puts it at its place in the lane it moved to. */
-function applyMove(lanes: Lanes, move: PendingMove): void {
-  let row: TaskRow | undefined
-  for (const each of LANES) {
-    const at = lanes[each].findIndex((known) => known.id === move.id)
-    if (at !== -1) [row] = lanes[each].splice(at, 1)
-  }
-  if (!row) return
-  const target = lanes[move.lane]
-  const moved = row.lane === move.lane ? row : { ...row, lane: move.lane, laneSince: move.at }
-  const index = move.index ?? target.length
-  target.splice(Math.max(0, Math.min(index, target.length)), 0, moved)
-}
-
-/**
- * The place among all of a lane's tasks for a card that the person dropped at
- * `index` among the cards they could see. A lane shows only the chosen
- * feature's cards, and only so many of them, so the card lands before the
- * card it was dropped above, or after the last one it was dropped below.
- * Null for a card the lanes do not hold.
- */
-export function placeAmongAll(lanes: Lanes, id: string, lane: Lane, index: number, shown: (row: TaskRow) => boolean): number | null {
-  if (!LANES.some((each) => lanes[each].some((row) => row.id === id))) return null
-  const others = lanes[lane].filter((row) => row.id !== id)
-  const visible = others.filter(shown)
-  const anchor = visible[index]
-  if (anchor) return others.indexOf(anchor)
-  const last = visible.at(-1)
-  return last ? others.indexOf(last) + 1 : others.length
 }
 
 // --- How many archived tasks the drawer lists ----------------------------------
