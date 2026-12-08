@@ -16,9 +16,9 @@
 
 import type { IconName } from '@builddog/extension-sdk/components'
 
-import type { TaskDetail } from '../methods'
-import { describeWho, type Link, normaliseUrl, type Note, oneLine, type Who } from '../model'
-import { pullRequestNumber } from './view'
+import type { TaskDetail } from './methods'
+import { describeWho, type Link, normaliseUrl, type Note, oneLine, type Who } from './model'
+import { pullRequestNumber } from './cards'
 
 /** The characters of the body that the drawer draws. */
 export const BODY_SHOWN = 20_000

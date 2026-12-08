@@ -5,8 +5,8 @@
 
 import type { IconName } from '@builddog/extension-sdk/components'
 
-import type { BoardView } from '../methods'
-import { LANES, type Lane, oneLine, type TaskRow } from '../model'
+import type { BoardView } from './methods'
+import { LANES, type Lane, oneLine, type TaskRow } from './model'
 
 /** How each lane looks: its lifecycle glyph, and what it says when it is empty. */
 export const LANE_LOOK: Record<Lane, { icon: IconName; emptyText: string }> = {

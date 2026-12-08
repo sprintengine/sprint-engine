@@ -6,7 +6,7 @@ import { test } from 'node:test'
 
 import type { ModuleConversationRef, ModuleConversationUsageLimit } from '@builddog/extension-sdk'
 
-import { supportingLine } from '../extension/src/board/view'
+import { supportingLine } from '../extension/src/cards'
 import { RESET_MARGIN_MS } from '../extension/src/launcher'
 import { asChat, ROOT, reopen, setup } from './harness'
 

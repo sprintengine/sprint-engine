@@ -241,15 +241,6 @@
         "id": "sprint-engine",
         "path": "skills/sprint-engine"
       }
-    ],
-    "panels": [
-      {
-        "id": "board",
-        "title": "Sprint board",
-        "icon": "check",
-        "entry": "src/panel.tsx",
-        "ui": "components"
-      }
     ]
   }
 }
