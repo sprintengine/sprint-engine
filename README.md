@@ -335,7 +335,8 @@ sentence.
 - A board opened from inside a project starts on that project, and one press
   on "Every project" shows them all. A board opened outside any project shows
   every project. What a viewer shows is its own, so choosing a project in one
-  window changes no other window.
+  window changes no other window. While every project is shown, each card
+  ends with its project's name.
 - A task added while a project or a feature is shown goes to it. While every
   project is shown, it goes to the project that the board was opened from,
   and a board opened outside any project asks you to choose one first.
@@ -410,6 +411,7 @@ task's title. The task's full detail is read when the drawer opens, and goes
 into that viewer's own data, never into what every viewer shares. Inside, in
 this order and with no labels:
 
+- the name of the task's project;
 - the agent's one-line question, and your answer, while the task is In
   review: Done moves it to Done, and Send back saves your note in its log and
   moves it back. The worker wakes the chat that holds it when the board
