@@ -282,3 +282,105 @@ test('the archive lists what a card archived, and a task is restored from it; a 
   assert.equal(viewer.read('/view/task/start'), 'at')
   clean(viewer)
 })
+
+test('a press that is sent twice is done once, and the second is refused with a sentence', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  await engine.move('t1', 'in_review', undefined, owner)
+  const viewer = await open()
+
+  // Enter pressed twice before the field was emptied.
+  viewer.hold()
+  await viewer.type({ label: 'Add a task' }, 'Once', { submit: true })
+  await viewer.submit({ label: 'Add a task' })
+  await viewer.release()
+  await drawn(viewer)
+  assert.deepEqual((await engine.list()).filter((row) => row.title === 'Once').length, 1)
+  assert.deepEqual(viewer.refusals.map((refusal) => refusal.sentence), ['“Once” was just added.'])
+
+  // A note added twice, and Done pressed twice.
+  await viewer.press({ type: 'BoardCard', label: 'A' })
+  await drawn(viewer)
+  viewer.hold()
+  await viewer.type({ label: 'A note' }, 'Only once.')
+  await viewer.press({ type: 'Button', text: 'Add the note' })
+  await viewer.press({ type: 'Button', text: 'Add the note' })
+  await viewer.press({ type: 'Button', text: 'Done' })
+  await viewer.press({ type: 'Button', text: 'Done' })
+  await viewer.release()
+  await drawn(viewer)
+  const task = await engine.get('t1')
+  assert.equal(task.log.filter((note) => note.text === 'Only once.').length, 1)
+  assert.equal(task.lane, 'done')
+  assert.deepEqual(viewer.refusals.slice(1).map((refusal) => refusal.sentence), [
+    'That note was just added.',
+    'Task t1 is in Done now, so it was not moved.',
+  ])
+})
+
+test('a viewer that may only look is shown no control that changes the board', async () => {
+  const { engine, owner, fake, drawn } = await board()
+  await engine.add(ROOT, { title: 'A' }, owner)
+  const looking = await openSurface(fake, {
+    panelId: 'board',
+    workspaceId: 'ws-app',
+    invoker: { clientId: 'phone', deviceName: 'Phone', grants: ['extension:read'] },
+  })
+  const owning = await openSurface(fake, { panelId: 'board', workspaceId: 'ws-app' })
+  await drawn(looking, owning)
+  assert.equal(looking.read('/view/canOperate'), false)
+  assert.equal(owning.read('/view/canOperate'), true)
+  assert.equal(looking.find({ type: 'Input', label: 'Add a task' }), null)
+  assert.ok(owning.find({ type: 'Input', label: 'Add a task' }))
+  assert.equal(looking.find({ type: 'BoardCard', label: 'A' })?.props.draggable, false)
+  assert.equal(looking.find({ type: 'Switch' })?.props.disabled, true)
+  await assert.rejects(looking.move({ type: 'BoardCard', label: 'A' }, { toLaneId: 'ready', index: 0 }))
+  clean(looking, owning)
+})
+
+test('a viewer’s view stays within 32 KiB with every field at its longest', async () => {
+  const { engine, owner, open, drawn } = await board()
+  const long = (length: number) => '"\\<'.repeat(Math.ceil(length / 3)).slice(0, length)
+  const id = `${'model'.repeat(25)}-x`.slice(0, 120)
+  await engine.setSettings({ cli: `claude-code-${'x'.repeat(100)}`, model: id })
+  await engine.add(ROOT, { title: long(200), body: long(100_000), cli: `codex-${'y'.repeat(100)}`, model: id }, owner)
+  for (let i = 0; i < 10; i += 1) {
+    await engine.link('t1', { kind: 'pull_request', url: `https://github.com/team/${'r'.repeat(240)}/pull/${i + 1}`, title: long(200) }, owner)
+  }
+  for (let i = 0; i < 10; i += 1) {
+    await engine.link('t1', { kind: 'other', url: `https://example.com/${i}/${'p'.repeat(1_950)}`, title: long(200) }, owner)
+  }
+  for (let i = 0; i < 150; i += 1) await engine.note('t1', long(4_000), owner)
+  const viewer = await open()
+  await viewer.press({ type: 'BoardCard' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/task/id'), 't1')
+  const size = () => Buffer.byteLength(JSON.stringify(viewer.read('/view')))
+  assert.ok(size() < 32 * 1024, `${size()} bytes`)
+  assert.equal(viewer.read('/view/task/hasHiddenNotes'), true)
+
+  // A body too long to edit is refused with a sentence; one that fits is edited, and the view still fits.
+  await viewer.press({ type: 'Button', text: 'Edit' })
+  await drawn(viewer)
+  assert.match(viewer.refusals.at(-1)?.sentence ?? '', /too long to edit on the board/)
+  await engine.edit('t1', { body: long(7_000) }, owner)
+  await drawn(viewer)
+  await viewer.press({ type: 'Button', text: 'Edit' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/editing'), true)
+  assert.ok(size() < 32 * 1024, `${size()} bytes while editing`)
+
+  // The archive's list fits too, and replaces the task in the view.
+  for (let i = 0; i < 150; i += 1) {
+    const task = await engine.add(ROOT, { title: long(200) }, owner)
+    await engine.archive(task.id, true, owner)
+  }
+  await viewer.press({ type: 'Button', text: 'Cancel' })
+  await drawn(viewer)
+  await viewer.press({ type: 'IconButton', label: 'Archived tasks' })
+  await drawn(viewer)
+  assert.equal(viewer.read('/view/task'), undefined)
+  assert.ok((viewer.read('/view/archived') as unknown[]).length > 0)
+  assert.ok(size() < 32 * 1024, `${size()} bytes with the archive`)
+  assert.deepEqual(viewer.errors, [])
+})

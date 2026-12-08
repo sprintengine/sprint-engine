@@ -354,6 +354,18 @@ moved meanwhile, puts the card back, and BuildDog shows the worker's
 sentence. A change that an agent makes through the tools reaches every open
 board in the same way.
 
+Every press names the task that it acts on. A press that is sent twice is
+done once: a second add or note of the same text from the same window within
+five seconds is refused, and a second Done, move or delete finds the task
+already changed and is refused with a sentence that says where it is now.
+Starting an agent never makes a press wait: the press records when the task
+starts, and the worker's own queue starts the chat.
+
+BuildDog refuses every action of a viewer that may only look, such as a paired
+device without leave to change extensions. Such a viewer is shown the board
+without the fields, switches, menus and buttons that change it, and its cards
+do not move.
+
 ### Many tasks
 
 A lane draws its first 50 tasks in your order, and Done draws the 20 that
@@ -405,7 +417,8 @@ this order and with no labels:
 A viewer's own data holds at most 32 KiB, so the drawer holds at most 12,000
 characters of the body, 10 links and the 30 newest notes, each cut short,
 with a sentence for the rest. A long task gives up the end of its body first,
-then its older notes. While you edit, the body is in the edit's field rather
+then its older notes, then its last links, until it fits. The drawer holds a
+task or the archive's list, never both. While you edit, the body is in the edit's field rather
 than shown, and a task whose title and body take more than 16 KiB cannot be
 edited on the board. The full text stays in the task.
 

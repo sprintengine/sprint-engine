@@ -407,7 +407,9 @@ export function detailView(
   const start: StartChoice = !rule ? 'none' : rule.kind === 'reset' ? 'reset' : rule.at <= now ? 'now' : 'at'
   const resetKnown = shownAgent !== null && limitClis.includes(shownAgent.cli)
   const { links, hidden: hiddenLinks } = linksOf(detail)
-  const make = (bodyMax: number, notesMax: number): DetailView => {
+  const make = (bodyMax: number, notesMax: number, linksMax: number): DetailView => {
+    const shownLinks = links.slice(0, linksMax)
+    const hiddenLinkCount = hiddenLinks + links.length - shownLinks.length
     const body = bodyToDraw(task.body.slice(0, bodyMax + 1))
     const cut = body.cut || task.body.length > bodyMax
     const { notes, hidden } = notesOf(task.log, task.logDropped)
@@ -425,7 +427,7 @@ export function detailView(
       hasBody: options.withBody !== false && text.trim().length > 0,
       body: options.withBody === false ? '' : text,
       bodyCut: options.withBody !== false && cut,
-      links: links.map((part) => ({
+      links: shownLinks.map((part) => ({
         key: part.key,
         text: part.text,
         isHref: part.target.kind === 'href',
@@ -438,8 +440,8 @@ export function detailView(
         icon: part.mark.kind === 'icon' ? part.mark.name : 'chat',
         label: part.mark.kind === 'icon' ? part.mark.label : 'Chat',
       })),
-      hasHiddenLinks: hiddenLinks > 0,
-      hiddenLinks: hiddenLinks > 0 ? hiddenLinkWords(hiddenLinks) : '',
+      hasHiddenLinks: hiddenLinkCount > 0,
+      hiddenLinks: hiddenLinkCount > 0 ? hiddenLinkWords(hiddenLinkCount) : '',
       notes: shownNotes.map((note) => ({
         key: note.key,
         at: note.at,
@@ -466,16 +468,19 @@ export function detailView(
       startMin: Math.ceil(now / 60_000) * 60_000,
     }
   }
-  let view = make(VIEW_BODY_MAX, 30)
-  for (const [bodyMax, notesMax] of [
-    [6_000, 30],
-    [6_000, 15],
-    [2_000, 10],
-    [1_000, 5],
-    [0, 3],
+  // A long task gives up the end of its body first, then its older notes, then
+  // its last links, until it fits. The last step holds only what is short.
+  let view = make(VIEW_BODY_MAX, 30, 10)
+  for (const [bodyMax, notesMax, linksMax] of [
+    [6_000, 30, 10],
+    [6_000, 15, 10],
+    [2_000, 10, 10],
+    [1_000, 5, 5],
+    [0, 3, 3],
+    [0, 0, 0],
   ] as const) {
     if (sizeOf(view) <= budget) break
-    view = make(bodyMax, notesMax)
+    view = make(bodyMax, notesMax, linksMax)
   }
   return view
 }

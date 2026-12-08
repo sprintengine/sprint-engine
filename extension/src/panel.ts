@@ -98,6 +98,8 @@ const equals = (a: Value | ReturnType<typeof bind> | ReturnType<typeof call>, b:
 const not = (value: ReturnType<typeof bind> | ReturnType<typeof call>) => call('not', { value })
 const both = (...values: Array<ReturnType<typeof bind> | ReturnType<typeof call>>) => call('and', { values })
 const filled = (path: string) => not(equals(bind(path), ''))
+/** Whether the viewer may change the board. A viewer that may only look is refused every action, so it is shown none. */
+const may = bind('/view/canOperate')
 
 // --- The layout ------------------------------------------------------------
 
@@ -108,7 +110,7 @@ function card(): SurfaceNode {
     cardId: id,
     title: bind('title'),
     description: bind('line'),
-    draggable: true,
+    draggable: may,
     visible: call('includes', { list: bind('in'), value: bind('/view/filter') }),
     selected: equals(id, bind('/view/open')),
     onPress: action('task.open', { context: { id } }),
@@ -121,6 +123,7 @@ function card(): SurfaceNode {
       RelativeTime({ at: bind('since'), format: bind('sinceFormat'), muted: true, visible: bind('hasSince') }),
       Menu({
         label: 'Actions for this task',
+        visible: may,
         children: [
           MenuItem({ label: 'Archive', onSelect: action('task.archive', { context: { id } }) }),
           MenuItem({ label: 'Delete…', tone: 'danger', onSelect: action('task.askDelete', { context: { id, title: bind('title') } }) }),
@@ -137,6 +140,7 @@ function filterItem(visible: ReturnType<typeof call>): SurfaceNode {
     description: bind('words'),
     current: equals(bind('key'), bind('/view/filter')),
     onPress: action('board.filter', { context: { key: bind('key') } }),
+    disabled: not(may),
     visible,
     children: StackedProgress({
       label: bind('words'),
@@ -158,6 +162,7 @@ const header = Row({
     Box({
       grow: true,
       maxWidth: 480,
+      visible: may,
       children: Input({
         label: 'Add a task',
         labelHidden: true,
@@ -177,12 +182,13 @@ const header = Row({
           label: 'Agent for the board’s tasks',
           cli: bind('/settings/cli'),
           model: bind('/settings/model'),
+          disabled: not(may),
           onChange: action('settings.agent'),
         }),
         Switch({
           label: bind('/settings/pickUpLabel'),
           checked: bind('/settings/pickUp'),
-          disabled: not(bind('/settings/hasCli')),
+          disabled: call('or', { values: [not(bind('/settings/hasCli')), not(may)] }),
           onChange: action('settings.pickUp'),
         }),
         IconButton({ icon: 'lifecycle-archived', label: 'Archived tasks', variant: 'ghost', onPress: action('archive.open') }),
@@ -204,7 +210,7 @@ const side = Stack({
       placeholder: 'Add a feature',
       maxLength: LIMITS.featureName,
       value: bind('/view/featureDraft'),
-      visible: filled('/view/project'),
+      visible: both(filled('/view/project'), may),
       onSubmit: action('feature.add'),
     }),
   ],
@@ -239,7 +245,7 @@ const taskPane = Stack({
     Text({ text: task('review'), weight: 'medium', visible: task('hasReview') }),
     Stack({
       gap: 'sm',
-      visible: both(task('inReview'), not(editing)),
+      visible: both(task('inReview'), not(editing), may),
       children: [
         Textarea({
           label: 'What the agent should change',
@@ -295,7 +301,7 @@ const taskPane = Stack({
     }),
     Row({
       gap: 'sm',
-      visible: both(task('live'), not(editing)),
+      visible: both(task('live'), not(editing), may),
       children: [
         Button({ text: 'Edit', icon: 'edit', variant: 'outline', onPress: action('task.editStart', { context: { id: taskId } }) }),
         Button({ text: 'Archive', icon: 'lifecycle-archived', variant: 'ghost', onPress: action('task.archive', { context: { id: taskId } }) }),
@@ -303,7 +309,7 @@ const taskPane = Stack({
     }),
     Row({
       gap: 'sm',
-      visible: task('archived'),
+      visible: both(task('archived'), may),
       children: [
         Button({ text: 'Restore', variant: 'outline', onPress: action('task.restore', { context: { id: taskId } }) }),
         Button({
@@ -320,6 +326,7 @@ const taskPane = Stack({
       options: task('startOptions'),
       value: task('start'),
       visible: task('showStart'),
+      disabled: not(may),
       onChange: action('task.start', { context: { id: taskId } }),
     }),
     DateTimeInput({
@@ -328,6 +335,7 @@ const taskPane = Stack({
       value: task('startAt'),
       min: task('startMin'),
       visible: both(task('showStart'), equals(task('start'), 'at')),
+      disabled: not(may),
       onChange: action('task.startAt', { context: { id: taskId } }),
     }),
     Row({
@@ -339,12 +347,13 @@ const taskPane = Stack({
           label: 'Agent for this task',
           cli: task('agent/cli'),
           model: task('agent/model'),
+          disabled: not(may),
           onChange: action('task.agent', { context: { id: taskId } }),
         }),
         Button({
           text: 'Use the board’s agent',
           variant: 'ghost',
-          visible: task('hasOwnAgent'),
+          visible: both(task('hasOwnAgent'), may),
           onPress: action('task.agentClear', { context: { id: taskId } }),
         }),
       ],
@@ -377,13 +386,14 @@ const taskPane = Stack({
           placeholder: 'Add a link',
           maxLength: LIMITS.url,
           value: bind('/view/link'),
-          visible: task('live'),
+          visible: both(task('live'), may),
           onSubmit: action('task.link', { context: { id: taskId } }),
         }),
       ],
     }),
     Stack({
       gap: 'xs',
+      visible: may,
       children: [
         Textarea({ label: 'A note', labelHidden: true, placeholder: 'Write a note', rows: 2, maxLength: LIMITS.note, value: bind('/view/note') }),
         Row({
@@ -485,6 +495,8 @@ const asJson = (value: unknown): JsonObject => value as JsonObject
 const textOf = (value: Value | undefined): string => (typeof value === 'string' ? value : '')
 const isLane = (value: unknown): value is LaneId => typeof value === 'string' && (LANES as readonly string[]).includes(value)
 const HOUR = 3_600_000
+/** How long the same add or note from one viewer counts as a second press of the first. */
+const REPEAT_MS = 5_000
 
 export type BoardPanel = ReturnType<typeof createBoardPanel>
 
@@ -500,6 +512,23 @@ export function createBoardPanel(deps: BoardPanelDeps) {
   const rooms = new Set<string | null>()
   /** What each viewer was last sent at a path that only the worker writes, so that an unchanged value is not sent again. */
   const told = new Map<string, Map<string, string>>()
+  /**
+   * The adds and notes that each viewer made in the last few seconds. A press
+   * that is sent twice, such as a second Enter before the field was emptied,
+   * carries the same text again, and is refused rather than done twice.
+   */
+  const recent = new Map<string, number>()
+  const again = (event: Event, what: string): boolean => {
+    const now = deps.now()
+    for (const [key, at] of recent) if (now - at > REPEAT_MS) recent.delete(key)
+    const key = `${event.viewer.id}\n${what}`
+    if (recent.has(key)) return true
+    recent.set(key, now)
+    return false
+  }
+  const forgetPress = (event: Event, what: string): void => {
+    recent.delete(`${event.viewer.id}\n${what}`)
+  }
   let state: BoardState = { rows: [], features: [], projects: [], settings: DEFAULT_SETTINGS, working: new Set(), now: deps.now() }
 
   const readBoard = async (): Promise<BoardState> => {
@@ -690,7 +719,10 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const title = textOf(event.context.$event).trim()
       if (!title) return event.edit.refuse('Write a title for the task first.')
       const { project, feature } = addingTo(event)
+      const press = `add\n${project ?? ''}\n${title}`
+      if (again(event, press)) return event.edit.refuse(`“${title}” was just added.`)
       const answer = await owner.run('task.add', { title, ...(feature ? { feature } : {}) }, project ? { project } : {})
+      if (!answer.ok) forgetPress(event, press)
       if (!done(answer, event)) return
       event.view.remove('/view/draft')
       await publish()
@@ -713,6 +745,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const drawn: Drawn = { kind: 'task', id: answer.result.task.id }
       drawers.set(event.viewer.id, drawn)
       forget(event.viewer.id, '/view/task')
+      forget(event.viewer.id, '/view/archived')
+      event.view.remove('/view/archived')
       showDetail(event.viewer.id, answer.result, drawn)
       const { view } = event
       view.write('/view/open', drawn.id)
@@ -730,6 +764,9 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     async 'archive.open'(event) {
       drawers.set(event.viewer.id, { kind: 'archive' })
       forget(event.viewer.id, '/view/archived')
+      // A view holds 32 KiB, so it holds the archive or a task, never both.
+      forget(event.viewer.id, '/view/task')
+      event.view.remove('/view/task')
       await redraw(event.viewer.id, event.workspaceId)
       put(event.viewer.id, '/view/title', 'Archived tasks')
       const { view } = event
@@ -781,7 +818,11 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     async 'task.note'(event) {
       const text = textOf(event.context.text).trim()
       if (!text) return event.edit.refuse('Write the note first.')
-      if (!done(await owner.run('task.note', { id: event.context.id, text }), event)) return
+      const press = `note\n${textOf(event.context.id)}\n${text}`
+      if (again(event, press)) return event.edit.refuse('That note was just added.')
+      const answer = await owner.run('task.note', { id: event.context.id, text })
+      if (!answer.ok) forgetPress(event, press)
+      if (!done(answer, event)) return
       event.view.remove('/view/note')
       await publish()
     },
@@ -929,7 +970,9 @@ export function createBoardPanel(deps: BoardPanelDeps) {
     },
     view(opening) {
       const filter = homeFilter(opening.workspaceId)
+      const { invoker } = opening
       return {
+        canOperate: invoker.clientId === 'owner' || invoker.grants.includes('extension:operate'),
         filter,
         project: projectKeyOf(filter),
         counts: countsFor(state.rows, filter),
