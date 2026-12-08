@@ -91,11 +91,9 @@ export type BoardModel = {
   lanes: Record<Lane, CardModel[]>
   /** Every project's tasks together first, then each project by name, followed by its features. */
   filters: FilterListRow[]
+  /** The board's agent and its pick-up switch are in each viewer's view, so that a refused change can be set back. */
   settings: {
     hasCli: boolean
-    cli?: string
-    model?: string
-    pickUp: boolean
     pickUpLabel: string
   }
 }
@@ -310,19 +308,25 @@ export function boardModel(state: BoardState, filters: Iterable<string>, caps: C
     ]
   }
   const live = state.rows.filter(isLive)
-  const { cli, model, pickUpReady, maxAgents } = state.settings
+  const { cli, maxAgents } = state.settings
   return {
     lanes,
     filters: [{ ...filterRow(EVERY, '', 'Every project', live), feature: false }, ...filterRows(state)],
     settings: {
       hasCli: Boolean(cli),
-      ...(cli ? { cli } : {}),
-      ...(model ? { model } : {}),
-      pickUp: Boolean(cli) && pickUpReady,
       pickUpLabel: `Agents pick up ready tasks, ${maxAgents} at a time`,
     },
   }
 }
+
+/** The board's own CLI and model, as its picker shows them. */
+export const boardAgent = (settings: BoardState['settings']): { cli?: string; model?: string } => ({
+  ...(settings.cli ? { cli: settings.cli } : {}),
+  ...(settings.cli && settings.model ? { model: settings.model } : {}),
+})
+
+/** Whether the board picks up Ready tasks: only with a default CLI to start them on. */
+export const picksUp = (settings: BoardState['settings']): boolean => Boolean(settings.cli) && settings.pickUpReady
 
 /** The size of a value as JSON, in bytes: a little more than the panel measures, so a model that fits here fits there. */
 export const sizeOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))

@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { type OpenedSurface, openSurface } from '@builddog/extension-sdk/testing'
 
 import { fittedModel, MODEL_CARDS, projectFilter } from '../extension/src/board'
+import { OpError } from '../extension/src/errors'
 import { asChat, ROOT, setup } from './harness'
 
 const SITE = '/Users/dev/projects/site'
@@ -529,6 +530,32 @@ test('a press whose operation throws can be pressed again, and a move checks aga
   await drawn(viewer)
   assert.match(viewer.refusals.at(-1)?.sentence ?? '', /Task t1 is archived now, so it was not moved\./)
   assert.equal((await engine.get('t1')).lane, 'triage')
+})
+
+test('a refused change of the board’s settings sets the switch and the picker back', async () => {
+  const { engine, open, drawn } = await board()
+  const viewer = await open()
+  const picker = { type: 'AgentPicker', label: 'Agent for the board’s tasks' }
+  assert.equal(viewer.find({ type: 'Switch' })?.props.checked, false)
+  assert.equal(viewer.find(picker)?.props.cli, 'claude-code')
+  const setSettings = engine.setSettings
+  engine.setSettings = async () => {
+    throw new OpError('unavailable', 'The board could not save its settings.')
+  }
+  await viewer.toggle({ type: 'Switch' })
+  await drawn(viewer)
+  assert.equal(viewer.refusals.at(-1)?.sentence, 'The board could not save its settings.')
+  assert.equal(viewer.find({ type: 'Switch' })?.props.checked, false)
+  await viewer.pick(picker, { cli: 'codex' })
+  await drawn(viewer)
+  assert.equal(viewer.refusals.length, 2)
+  assert.equal(viewer.find(picker)?.props.cli, 'claude-code')
+  engine.setSettings = setSettings
+  await viewer.toggle({ type: 'Switch' })
+  await drawn(viewer)
+  assert.equal(viewer.find({ type: 'Switch' })?.props.checked, true)
+  assert.equal((await engine.settings()).pickUpReady, true)
+  clean(viewer)
 })
 
 test('a viewer that cannot be written to does not stop the others, and is sent what it missed once it can be', async () => {

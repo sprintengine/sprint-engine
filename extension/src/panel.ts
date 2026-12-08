@@ -76,6 +76,8 @@ import {
   NO_BOARD_AGENT,
   projectFilter,
   projectKey,
+  boardAgent,
+  picksUp,
   projectOfFilter,
 } from './board'
 import { LANE_LOOK, pullRequestNumber } from './cards'
@@ -185,14 +187,16 @@ const header = Row({
         Text({ text: NO_BOARD_AGENT, muted: true, visible: not(bind('/settings/hasCli')) }),
         AgentPicker({
           label: 'Agent for the board’s tasks',
-          cli: bind('/settings/cli'),
-          model: bind('/settings/model'),
+          // Each viewer's own copy, as with the switch below.
+          cli: bind('/view/agent/cli'),
+          model: bind('/view/agent/model'),
           disabled: not(may),
           onChange: action('settings.agent'),
         }),
         Switch({
           label: bind('/settings/pickUpLabel'),
-          checked: bind('/settings/pickUp'),
+          // Each viewer's own copy, which the worker writes again when a change is refused, since a switch keeps what it was set to.
+          checked: bind('/view/pickUp'),
           disabled: call('or', { values: [not(bind('/settings/hasCli')), not(may), not(bind('/view/canStart'))] }),
           onChange: action('settings.pickUp'),
         }),
@@ -758,6 +762,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       if (!present(viewer.id)) continue
       try {
         put(viewer.id, '/view/counts', countsFor(state.rows, filterOf(viewer.id, viewer.workspaceId)))
+        put(viewer.id, '/view/pickUp', picksUp(state.settings))
+        put(viewer.id, '/view/agent', boardAgent(state.settings))
         await redraw(viewer.id, viewer.workspaceId)
       } catch (error) {
         deps.log(`Sprint Engine could not draw the board for one viewer: ${error instanceof Error ? error.message : String(error)}`)
@@ -1129,15 +1135,25 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const choice = event.context.$event
       if (!choice || typeof choice !== 'object' || Array.isArray(choice)) return event.edit.refuse('That agent could not be read.')
       const answer = await owner.run('settings.set', { cli: choice.cli, ...(typeof choice.model === 'string' ? { model: choice.model } : {}) })
-      if (!done(answer, event)) return
+      if (!done(answer, event)) {
+        // The picker keeps what was chosen in it, so it is set back to the board's own agent.
+        forget(event.viewer.id, '/view/agent')
+        put(event.viewer.id, '/view/agent', boardAgent(await engine.settings()))
+        return
+      }
       await publish()
     },
 
     async 'settings.pickUp'(event) {
       const on = event.context.$event
       if (typeof on !== 'boolean') return event.edit.refuse('That switch could not be read.')
-      if (on && refusedCreate(event)) return
-      if (!done(await owner.run('settings.set', { pickUpReady: on }), event)) return
+      const answer = on && refusedCreate(event) ? null : await owner.run('settings.set', { pickUpReady: on })
+      if (answer === null || !done(answer, event)) {
+        // The switch keeps what it was set to, so it is set back to the board's own setting.
+        forget(event.viewer.id, '/view/pickUp')
+        put(event.viewer.id, '/view/pickUp', picksUp(await engine.settings()))
+        return
+      }
       await publish()
     },
   }
@@ -1173,6 +1189,8 @@ export function createBoardPanel(deps: BoardPanelDeps) {
         filter,
         project: projectKeyOf(filter),
         counts: countsFor(state.rows, filter),
+        pickUp: picksUp(state.settings),
+        agent: boardAgent(state.settings),
         drawer: false,
         mode: 'task',
         title: 'Sprint board',
