@@ -1,29 +1,24 @@
-// What the task's drawer draws, worked out from the task that the worker's
-// `task.detail` answered. Nothing here touches BuildDog or the components
-// runtime, so the tests call it directly.
+// What the task's drawer shows, worked out from the task that the owner's
+// `task.detail` answered. Nothing here touches BuildDog, so the tests call it
+// directly.
 //
-// The drawer opens over the board, and BuildDog checks the board and the
-// drawer as one render against its limits of 5,000 nodes and 512 KiB. A task
-// can hold a body of 100,000 characters, 20 links of 2,000 characters each and
-// 200 notes of 4,000, so the drawer cuts what it draws: the body to a length
-// that Markdown takes, a bounded number of links and of the newest notes, each
-// cut short, with a sentence for the rest. The full text stays in the task.
+// The drawer's task goes into the viewer's own view, which holds 32 KiB. A
+// task can hold a body of 100,000 characters, 20 links of 2,000 characters each
+// and 200 notes of 4,000, so the drawer cuts what it shows: the body, a bounded
+// number of links and of the newest notes, each cut short, with a sentence for
+// the rest. board.ts cuts the body and the notes further until the detail fits.
+// The full text stays in the task.
 //
-// BuildDog measures a render as the JSON of its props, where a control
-// character or a lone half of a surrogate pair is written six characters
-// long. So the drawer drops those before it cuts anything, and the costliest
-// character left is one that JSON writes two characters long, such as a quote.
+// A view is measured as JSON, where a control character or a lone half of a
+// surrogate pair is written six characters long. So the drawer drops those
+// before it cuts anything.
 
-import type { IconName } from '@builddog/extension-sdk/components'
-
-import type { TaskDetail } from '../methods'
-import { describeWho, type Link, normaliseUrl, type Note, oneLine, type Who } from '../model'
-import { pullRequestNumber } from './view'
+import type { TaskDetail } from './owner'
+import { describeWho, type Link, normaliseUrl, type Note, oneLine, type Who } from './model'
+import { pullRequestNumber } from './cards'
 
 /** The characters of the body that the drawer draws. */
 export const BODY_SHOWN = 20_000
-/** The longest body that the drawer can edit: the catalogue's cap on a Textarea's value. */
-export const BODY_EDIT_MAX = 16_384
 /** The links that the drawer draws, the chat that holds the task included. */
 export const LINKS_SHOWN = 10
 /** The characters of a link's words. */
@@ -32,8 +27,6 @@ export const LINK_TEXT_MAX = 120
 export const NOTES_SHOWN = 30
 /** The characters of a note that the drawer draws. */
 export const NOTE_TEXT_MAX = 400
-/** The characters of the drawer's title, which is the task's own. */
-export const DRAWER_TITLE_MAX = 200
 /** The characters of the review request. */
 export const REVIEW_MAX = 200
 /** The characters of the words that say who wrote a note. */
@@ -87,7 +80,7 @@ export type LinkTarget = { kind: 'href'; href: string } | { kind: 'chat'; chat: 
 export type LinkPart = {
   key: string
   /** The mark before the words: an icon, or the agent of the chat that holds the task. */
-  mark: { kind: 'icon'; name: IconName; label: string } | { kind: 'agent'; cli: string; model?: string }
+  mark: { kind: 'icon'; name: string; label: string } | { kind: 'agent'; cli: string; model?: string }
   text: string
   target: LinkTarget
 }
@@ -111,7 +104,7 @@ function linkPart(link: Link, index: number, detail: TaskDetail): LinkPart {
       const merged = detail.task.merged?.includes(normaliseUrl(link.url)) ?? false
       const closed = !merged && detail.closed.includes(link.url)
       const state = merged ? 'merged' : closed ? 'closed' : 'open'
-      const name: IconName = merged ? 'pull-request-merged' : closed ? 'pull-request-closed' : 'pull-request'
+      const name: string = merged ? 'pull-request-merged' : closed ? 'pull-request-closed' : 'pull-request'
       const label = merged ? 'Merged pull request' : closed ? 'Closed pull request' : 'Open pull request'
       const numbered = number === null ? null : `#${number}`
       const text = numbered ? (link.title ? `${numbered} ${oneLine(link.title, LINK_TEXT_MAX)}` : `Pull request ${numbered}`) : words(link.title, link.url)

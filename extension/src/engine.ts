@@ -1,5 +1,9 @@
 // What can happen to a board, and the rules for each change.
 //
+// There is one board for the server, with the tasks of every project on it.
+// A new task takes the project of whoever adds it, and every other change
+// names a task by its id, which is unique on the board.
+//
 // Every change runs under the board's lock (see lock.ts): it reads the index
 // and the task, decides, writes the task and then the index, and only then
 // lets the next change to that board start. That is what makes sprint_take
@@ -58,9 +62,11 @@ const UNVERIFIED =
 export type Actor = { kind: 'owner' } | { kind: 'engine' } | { kind: 'agent'; caller: Caller }
 
 /** One task as a change left it, and as it was before (null for a new task). */
-export type Commit = { root: string; before: Task | null; after: Task }
+export type Commit = { before: Task | null; after: Task }
 
 export type ListFilter = {
+  /** Only the tasks of this project. */
+  project?: string
   lane?: Lane
   featureId?: string
   text?: string
@@ -97,6 +103,7 @@ export type EngineDeps = {
   now: () => number
   /** Hears every change, after the board's lock is released. */
   committed?: (commits: Commit[]) => void
+  log?: (message: string) => void
 }
 
 export function whoOf(actor: Actor): Who {
@@ -114,6 +121,9 @@ export function whoOf(actor: Actor): Who {
 
 // While a chat that the owner took a task away from is still being stopped,
 // nothing new takes the task, so that chat can never hold it again.
+/** The one key that the board's lock is held under. */
+const BOARD = 'board'
+
 const stillStopping = (id: string): string =>
   `The chat that worked on task ${id} is still being stopped, so the task cannot be taken yet. Try again in a minute.`
 
@@ -152,52 +162,66 @@ export function launchIsActive(row: Pick<TaskRow, 'launch'>): boolean {
 
 export type Engine = ReturnType<typeof createEngine>
 
-export function createEngine(deps: EngineDeps) {
-  const lock: KeyedLock = createKeyedLock()
-  const stores = new Map<string, BoardStore>()
-  const storeFor = (root: string): BoardStore => {
-    let store = stores.get(root)
-    if (!store) {
-      store = createBoardStore(deps.storage, root)
-      stores.set(root, store)
-    }
-    return store
+/**
+ * Where a moved task goes in its lane: a place (0 is the top), or just before
+ * or just after another task. A task that is named but has left the lane puts
+ * the moved one at the end.
+ */
+export type Place = number | { before: string } | { after: string }
+
+/**
+ * A check of the task as it is under the board's lock, which throws an
+ * OpError to refuse the change. The panel uses it for what depends on the task
+ * at the moment of the change, such as whether a chat would be stopped.
+ */
+export type Guard = (task: Task) => void
+
+/** The place among `ids` (in the lane's order, without the moved task) that `at` names. */
+export function placeIn(ids: readonly string[], at: Place): number {
+  if (typeof at === 'number') return at
+  if ('before' in at) {
+    const found = ids.indexOf(at.before)
+    return found < 0 ? ids.length : found
   }
+  const found = ids.indexOf(at.after)
+  return found < 0 ? ids.length : found + 1
+}
+
+export function createEngine(deps: EngineDeps) {
+  const keyed: KeyedLock = createKeyedLock()
+  const lock = <T>(work: () => Promise<T>): Promise<T> => keyed(BOARD, work)
+  const store: BoardStore = createBoardStore(deps.storage, deps.log)
 
   const report = (commits: Commit[]): void => {
     if (commits.length > 0) deps.committed?.(commits)
   }
 
-  // The first time a worker run reaches a board, it compares the index with
+  // The first time a worker run reaches the board, it compares the index with
   // the records in storage, under the lock, and repairs what differs. A task
   // whose index write was lost then shows in every list again, not only when
   // someone asks for it by id.
-  const checked = new Map<string, Promise<void>>()
-  const board = async (root: string): Promise<BoardStore> => {
-    let ready = checked.get(root)
-    if (!ready) {
-      ready = lock(root, async () => {
-        const store = storeFor(root)
+  let checked: Promise<void> | null = null
+  const board = async (): Promise<BoardStore> => {
+    if (!checked) {
+      const ready = lock(async () => {
         const index = await store.readIndex()
         if (await store.reconcile(index)) await store.writeIndex(index)
       })
-      checked.set(root, ready)
-      ready.catch(() => checked.delete(root))
+      checked = ready
+      ready.catch(() => {
+        if (checked === ready) checked = null
+      })
     }
-    await ready
-    return storeFor(root)
+    await checked
+    return store
   }
 
   /** Runs `work` under the board's lock, then reports what it changed. */
-  const change = async <T>(
-    root: string,
-    work: (store: BoardStore, index: BoardIndex, commits: Commit[]) => Promise<T>,
-  ): Promise<T> => {
+  const change = async <T>(work: (store: BoardStore, index: BoardIndex, commits: Commit[]) => Promise<T>): Promise<T> => {
     const commits: Commit[] = []
-    await board(root)
+    await board()
     try {
-      return await lock(root, async () => {
-        const store = storeFor(root)
+      return await lock(async () => {
         const index = await store.readIndex()
         return work(store, index, commits)
       })
@@ -255,7 +279,7 @@ export function createEngine(deps: EngineDeps) {
     trimLog(after)
     after.updatedAt = deps.now()
     await store.saveTask(index, after)
-    commits.push({ root: store.root, before, after })
+    commits.push({ before, after })
   }
 
   const note = (task: Task, who: Who, text: string, written = false): void => {
@@ -267,19 +291,20 @@ export function createEngine(deps: EngineDeps) {
     return orders.length === 0 ? 1024 : Math.max(...orders) + 1024
   }
 
-  // Finds a feature by id or by name, ignoring case, and makes one when the
-  // name is new. Answers its id.
-  const featureFor = async (store: BoardStore, index: BoardIndex, value: string): Promise<string> => {
+  // Finds a feature of the project by id or by name, ignoring case, and
+  // makes one when the name is new. Answers its id.
+  const featureFor = async (store: BoardStore, index: BoardIndex, project: string, value: string): Promise<string> => {
     const wanted = value.trim()
-    const byId = index.features.find((feature) => feature.id === wanted)
+    const own = index.features.filter((feature) => feature.project === project)
+    const byId = own.find((feature) => feature.id === wanted)
     if (byId) return byId.id
-    const byName = index.features.find((feature) => feature.name.toLowerCase() === wanted.toLowerCase())
+    const byName = own.find((feature) => feature.name.toLowerCase() === wanted.toLowerCase())
     if (byName) return byName.id
-    return (await createFeature(store, index, wanted, '')).id
+    return (await createFeature(store, index, project, wanted, '')).id
   }
 
-  // Makes a feature with this name, whatever the name looks like.
-  const createFeature = async (store: BoardStore, index: BoardIndex, wanted: string, body: string): Promise<Feature> => {
+  // Makes a feature of the project with this name, whatever the name looks like.
+  const createFeature = async (store: BoardStore, index: BoardIndex, project: string, wanted: string, body: string): Promise<Feature> => {
     if (wanted.length === 0 || wanted.length > LIMITS.featureName) {
       throw new OpError('invalid', `A feature name has 1 to ${LIMITS.featureName} characters.`)
     }
@@ -287,6 +312,7 @@ export function createEngine(deps: EngineDeps) {
     const number = Math.max(index.nextFeature, (await store.highestFeature()) + 1)
     const feature: Feature = {
       id: `f${number}`,
+      project,
       name: wanted,
       body,
       archived: false,
@@ -295,7 +321,7 @@ export function createEngine(deps: EngineDeps) {
     }
     index.nextFeature = number + 1
     await store.writeFeature(feature)
-    index.features.push({ id: feature.id, name: feature.name, archived: false })
+    index.features.push({ id: feature.id, project, name: feature.name, archived: false })
     return feature
   }
 
@@ -353,7 +379,7 @@ export function createEngine(deps: EngineDeps) {
     if (to !== 'in_progress') delete task.limitStop
   }
 
-  const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: number): void => {
+  const moveTo = (index: BoardIndex, task: Task, lane: Lane, at?: Place): void => {
     const from = task.lane
     leaveLane(task, lane)
     if (from !== lane) task.laneSince = deps.now()
@@ -364,9 +390,14 @@ export function createEngine(deps: EngineDeps) {
     }
     const others = index.rows
       .filter((row) => row.lane === lane && row.id !== task.id && !row.archived)
-      .map((row) => row.order)
-      .sort((a, b) => a - b)
-    task.order = orderAt(others, at)
+      .sort((a, b) => a.order - b.order)
+    task.order = orderAt(
+      others.map((row) => row.order),
+      placeIn(
+        others.map((row) => row.id),
+        at,
+      ),
+    )
   }
 
   // Spreads a lane's orders out again once midpoints stop separating them.
@@ -384,27 +415,28 @@ export function createEngine(deps: EngineDeps) {
   return {
     now: deps.now,
 
-    /** Remembers a workspace of the project to start the board's chats from. */
-    async rememberHome(root: string, workspaceId: string, prefer: boolean): Promise<void> {
-      await board(root)
-      await lock(root, async () => {
-        const store = storeFor(root)
+    /** Remembers a workspace of a project to start the board's chats for that project from. */
+    async rememberHome(project: string, workspaceId: string, prefer: boolean): Promise<void> {
+      await board()
+      await lock(async () => {
         const index = await store.readIndex()
-        if (index.homeWorkspaceId === workspaceId) return
-        if (index.homeWorkspaceId && !prefer) return
-        index.homeWorkspaceId = workspaceId
+        const known = index.homes?.[project]
+        if (known === workspaceId) return
+        if (known && !prefer) return
+        index.homes = { ...index.homes, [project]: workspaceId }
         await store.writeIndex(index)
       })
     },
 
-    async readIndex(root: string): Promise<BoardIndex> {
-      return (await board(root)).readIndex()
+    async readIndex(): Promise<BoardIndex> {
+      return (await board()).readIndex()
     },
 
-    async list(root: string, filter: ListFilter = {}): Promise<TaskRow[]> {
-      const index = await (await board(root)).readIndex()
+    async list(filter: ListFilter = {}): Promise<TaskRow[]> {
+      const index = await (await board()).readIndex()
       const text = filter.text?.trim().toLowerCase()
       return index.rows
+        .filter((row) => filter.project === undefined || row.project === filter.project)
         .filter((row) => filter.includeArchived || !row.archived)
         .filter((row) => !filter.lane || row.lane === filter.lane)
         .filter((row) => !filter.featureId || row.featureId === filter.featureId)
@@ -412,16 +444,17 @@ export function createEngine(deps: EngineDeps) {
         .sort((a, b) => laneRank(a.lane) - laneRank(b.lane) || a.order - b.order)
     },
 
-    async get(root: string, id: string): Promise<Task> {
-      const store = await board(root)
+    async get(id: string): Promise<Task> {
+      await board()
       const [index, task] = await Promise.all([store.readIndex(), store.readTask(id)])
       if (task && rowMatches(index, task)) return task
       // Something is out of step: read it again under the lock, which repairs the row.
-      return lock(root, async () => loadTask(store, await store.readIndex(), id))
+      return lock(async () => loadTask(store, await store.readIndex(), id))
     },
 
-    async add(root: string, input: AddInput, actor: Actor, info: { ownChat: boolean; model?: string } = { ownChat: false }) {
-      return change(root, async (store, index, commits) => {
+    /** Adds a task to a project, at the end of its lane. */
+    async add(project: string, input: AddInput, actor: Actor, info: { ownChat: boolean; model?: string } = { ownChat: false }) {
+      return change(async (store, index, commits) => {
         const lane = input.lane ?? 'triage'
         const allowed: readonly Lane[] =
           actor.kind !== 'agent' ? ['triage', 'ready', 'in_progress'] : actor.caller.verified ? ['triage', 'in_progress'] : ['triage']
@@ -445,6 +478,7 @@ export function createEngine(deps: EngineDeps) {
         while (await store.readTask(`t${number}`)) number += 1
         const task: Task = {
           id: `t${number}`,
+          project,
           title: input.title,
           body: input.body ?? '',
           lane,
@@ -458,7 +492,7 @@ export function createEngine(deps: EngineDeps) {
         }
         checkLinks(task.links)
         index.nextTask = number + 1
-        if (input.feature) task.featureId = await featureFor(store, index, input.feature)
+        if (input.feature) task.featureId = await featureFor(store, index, project, input.feature)
         if (input.cli) task.cli = input.cli
         if (input.model) task.model = input.model
         if (input.token && actor.kind === 'owner') task.addToken = input.token
@@ -476,8 +510,8 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async edit(root: string, id: string, input: EditInput, actor: Actor) {
-      return change(root, async (store, index, commits) => {
+    async edit(id: string, input: EditInput, actor: Actor) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const changed = (input.title !== undefined && input.titleWas !== undefined && task.title !== input.titleWas) ||
           (input.body !== undefined && input.bodyMark !== undefined && textMark(task.body) !== input.bodyMark)
@@ -486,7 +520,7 @@ export function createEngine(deps: EngineDeps) {
         if (input.title !== undefined) task.title = input.title
         if (input.body !== undefined) task.body = input.body
         if (input.feature === null) delete task.featureId
-        else if (input.feature !== undefined) task.featureId = await featureFor(store, index, input.feature)
+        else if (input.feature !== undefined) task.featureId = await featureFor(store, index, task.project, input.feature)
         if (input.title !== undefined && input.title !== before.title) note(task, whoOf(actor), 'Renamed the task.')
         await save(store, index, commits, before, task)
         return task
@@ -501,11 +535,15 @@ export function createEngine(deps: EngineDeps) {
      * A move that only makes sense from one lane, such as Done for a task in
      * review, names that lane in `from`, and is refused when the task has
      * left it or was archived since the person saw it.
+     *
+     * A place that names a card is found under the board's lock, so another
+     * move, take or add that lands first does not put the card one place off.
      */
-    async move(root: string, id: string, lane: Lane, at: number | undefined, actor: Actor, from?: Lane) {
-      return change(root, async (store, index, commits) => {
+    async move(id: string, lane: Lane, at: Place | undefined, actor: Actor, from?: Lane, guard?: Guard) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (from !== undefined) stillIn(task, from, 'moved')
+        guard?.(task)
         if (actor.kind !== 'owner' && task.lane === 'done' && lane !== 'done') {
           throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         }
@@ -518,14 +556,22 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async take(root: string, id: string | undefined, caller: Caller, info: { ownChat: boolean; model?: string }): Promise<TakeResult> {
-      return change(root, async (store, index, commits) => {
+    /**
+     * A chat of `project` takes a Ready task: the one named, or else the next
+     * Ready task of that project in the owner's order. A chat works in its own
+     * project's checkout, so it never takes another project's task.
+     */
+    async take(project: string, id: string | undefined, caller: Caller, info: { ownChat: boolean; model?: string }): Promise<TakeResult> {
+      return change(async (store, index, commits) => {
         const holder = holderFor(caller, info)
         const now = deps.now()
         let task: Task
         if (id) {
           task = await loadTask(store, index, id)
           if (task.holder?.agentId === holder.agentId && task.lane !== 'done') return { task, already: true }
+          if (task.project !== project) {
+            throw new OpError('not_allowed', `Task ${id} belongs to another project than the one this chat works in, so this chat cannot take it.`)
+          }
           if (task.archived) throw new OpError('conflict', `Task ${id} is archived.`)
           if (task.lane !== 'ready') {
             const held = task.holder ? ' and another agent holds it' : ''
@@ -540,6 +586,7 @@ export function createEngine(deps: EngineDeps) {
           if (!startIsDue(task.start, now)) throw new OpError('conflict', notDueYet(task))
         } else {
           const free = (row: TaskRow | Task) =>
+            row.project === project &&
             row.lane === 'ready' && !row.archived && !row.holder && !row.stopping?.length && startIsDue(row.start, now) && !launchIsActive(row)
           const candidates = index.rows.filter(free).sort((a, b) => a.order - b.order)
           let found: Task | undefined
@@ -565,8 +612,8 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** Records the chat the launcher started for a task as its holder. */
-    async assignLaunched(root: string, id: string, holder: Holder, commandId: string) {
-      return change(root, async (store, index, commits) => {
+    async assignLaunched(id: string, holder: Holder, commandId: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.launch?.commandId !== commandId) return null
         if (task.lane !== 'ready' || task.holder || task.archived) return null
@@ -581,8 +628,8 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** Marks a Ready task as having a chat on its way, before the chat is started. */
-    async markLaunching(root: string, id: string, commandId: string) {
-      return change(root, async (store, index, commits) => {
+    async markLaunching(id: string, commandId: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const now = deps.now()
         if (task.lane !== 'ready' || task.holder || task.archived || launchIsActive(task)) return null
@@ -613,8 +660,8 @@ export function createEngine(deps: EngineDeps) {
      * launcher's own checks, such as the plan limit) agrees. When it is not,
      * the reservation is dropped and nothing is created.
      */
-    async confirmLaunch(root: string, id: string, commandId: string, allowed: (task: Task, settings: BoardSettings) => boolean) {
-      return change(root, async (store, index, commits) => {
+    async confirmLaunch(id: string, commandId: string, allowed: (task: Task, settings: BoardSettings) => boolean) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (!task.launch || task.launch.failed || task.launch.commandId !== commandId) return null
         if (task.lane !== 'ready' || task.holder || task.archived) return null
@@ -634,8 +681,8 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** Says on a Ready task why the board will not start a chat for it, until the task moves. */
-    async refuseLaunch(root: string, id: string, message: string) {
-      return change(root, async (store, index, commits) => {
+    async refuseLaunch(id: string, message: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane !== 'ready' || task.holder || task.archived || task.launch) return null
         const before = structuredClone(task)
@@ -646,8 +693,8 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async launchFailed(root: string, id: string, commandId: string, message: string) {
-      return change(root, async (store, index, commits) => {
+    async launchFailed(id: string, commandId: string, message: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.launch?.commandId !== commandId) return null
         const before = structuredClone(task)
@@ -658,9 +705,9 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async note(root: string, id: string, text: string, actor: Actor) {
+    async note(id: string, text: string, actor: Actor) {
       mustBeVerified(actor)
-      return change(root, async (store, index, commits) => {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
         note(task, whoOf(actor), text, true)
@@ -669,9 +716,9 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async link(root: string, id: string, link: { kind: LinkKind; url: string; title?: string }, actor: Actor) {
+    async link(id: string, link: { kind: LinkKind; url: string; title?: string }, actor: Actor) {
       mustBeVerified(actor)
-      return change(root, async (store, index, commits) => {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (actor.kind === 'agent' && task.holder && task.holder.agentId !== actor.caller.agentId) {
           throw new OpError('not_allowed', `Another agent holds task ${id}, so only that agent can attach links to it. Add a note instead.`)
@@ -694,9 +741,9 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** An agent asks the owner to look at a task, in one line. */
-    async review(root: string, id: string, request: string, actor: Actor) {
+    async review(id: string, request: string, actor: Actor) {
       mustBeVerified(actor)
-      return change(root, async (store, index, commits) => {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done. Add a new task for a fix after Done.`)
         if (actor.kind === 'agent' && task.holder?.agentId !== actor.caller.agentId) {
@@ -723,10 +770,11 @@ export function createEngine(deps: EngineDeps) {
      * archived, after the owner read it, so that a late answer cannot reopen
      * work that is done.
      */
-    async sendBack(root: string, id: string, text: string) {
-      return change(root, async (store, index, commits) => {
+    async sendBack(id: string, text: string, guard?: Guard) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         stillIn(task, 'in_review', 'sent back')
+        guard?.(task)
         const before = structuredClone(task)
         moveTo(index, task, task.holder ? 'in_progress' : 'ready')
         note(task, { kind: 'owner' }, text, true)
@@ -735,10 +783,11 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async archive(root: string, id: string, archived: boolean, actor: Actor) {
-      return change(root, async (store, index, commits) => {
+    async archive(id: string, archived: boolean, actor: Actor, guard?: Guard) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.archived === archived) return task
+        guard?.(task)
         const before = structuredClone(task)
         task.archived = archived
         if (archived) {
@@ -754,8 +803,8 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async setStart(root: string, id: string, start: StartRule | null) {
-      return change(root, async (store, index, commits) => {
+    async setStart(id: string, start: StartRule | null) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane === 'done') throw new OpError('not_allowed', `Task ${id} is Done.`)
         const before = structuredClone(task)
@@ -766,8 +815,8 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async setAgent(root: string, id: string, cli: string | null, model: string | null) {
-      return change(root, async (store, index, commits) => {
+    async setAgent(id: string, cli: string | null, model: string | null) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const before = structuredClone(task)
         if (cli) task.cli = cli
@@ -787,10 +836,10 @@ export function createEngine(deps: EngineDeps) {
      * because the cause of a failure (no CLI, or a BuildDog too old for
      * worktrees) can have changed since.
      */
-    async clearFailedLaunches(root: string): Promise<void> {
-      const failed = (await this.readIndex(root)).rows.filter((row) => row.lane === 'ready' && row.launch?.failed !== undefined)
+    async clearFailedLaunches(): Promise<void> {
+      const failed = (await this.readIndex()).rows.filter((row) => row.lane === 'ready' && row.launch?.failed !== undefined)
       if (failed.length === 0) return
-      await change(root, async (store, index, commits) => {
+      await change(async (store, index, commits) => {
         for (const row of failed) {
           const task = await loadTask(store, index, row.id)
           if (!task.launch?.failed) continue
@@ -807,8 +856,8 @@ export function createEngine(deps: EngineDeps) {
      * which the next read drops, and never a record that comes back. A task
      * whose chat the board is still stopping is refused.
      */
-    async deleteArchived(root: string, id: string): Promise<{ id: string }> {
-      return change(root, async (store, index) => {
+    async deleteArchived(id: string): Promise<{ id: string }> {
+      return change(async (store, index) => {
         const task = await loadTask(store, index, id)
         if (!task.archived) throw new OpError('not_allowed', `Task ${id} is not archived. Archive it first, then delete it for good.`)
         // The board stops a chat from the task's record, so a record that
@@ -824,8 +873,8 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** Forgets a chat that the launcher stopped, or that stopped by itself. */
-    async clearStopping(root: string, id: string, agentId: string) {
-      return change(root, async (store, index, commits) => {
+    async clearStopping(id: string, agentId: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (!task.stopping?.some((chat) => chat.agentId === agentId)) return task
         const before = structuredClone(task)
@@ -840,8 +889,8 @@ export function createEngine(deps: EngineDeps) {
      * Records, or clears with null, that a task waits on a plan limit, while
      * the task is still in the lane that the launcher saw it in.
      */
-    async setLimitWait(root: string, id: string, wait: Task['limitWait'] | null, lane: Lane) {
-      return change(root, async (store, index, commits) => {
+    async setLimitWait(id: string, wait: Task['limitWait'] | null, lane: Lane) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane !== lane) return task
         const same = JSON.stringify(task.limitWait ?? null) === JSON.stringify(wait)
@@ -860,8 +909,8 @@ export function createEngine(deps: EngineDeps) {
      * holds it. An outcome is final: a stop that was resumed is never marked
      * as waiting again. A note, when given, goes in the task's log.
      */
-    async setLimitStop(root: string, id: string, stop: LimitStop, text?: string) {
-      return change(root, async (store, index, commits) => {
+    async setLimitStop(id: string, stop: LimitStop, text?: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane !== 'in_progress' || task.archived || task.holder?.agentId !== stop.agentId) return null
         const known = task.limitStop
@@ -882,8 +931,8 @@ export function createEngine(deps: EngineDeps) {
      * the task as it is stored: still In progress, not archived, held by the
      * same chat, with the same stop, and no outcome or message on its way.
      */
-    async claimResume(root: string, id: string, stop: LimitStop, commandId: string) {
-      return change(root, async (store, index, commits) => {
+    async claimResume(id: string, stop: LimitStop, commandId: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         if (task.lane !== 'in_progress' || task.archived || task.holder?.agentId !== stop.agentId) return null
         const known = task.limitStop
@@ -897,8 +946,8 @@ export function createEngine(deps: EngineDeps) {
     },
 
     /** Records what became of a message to carry on, once BuildDog answered it, and logs it. */
-    async finishResume(root: string, id: string, stop: LimitStop, outcome: 'resumed' | 'failed', text: string) {
-      return change(root, async (store, index, commits) => {
+    async finishResume(id: string, stop: LimitStop, outcome: 'resumed' | 'failed', text: string) {
+      return change(async (store, index, commits) => {
         const task = await loadTask(store, index, id)
         const known = task.limitStop
         if (!known?.sending || known.agentId !== stop.agentId || known.hitAt !== stop.hitAt) return null
@@ -918,8 +967,8 @@ export function createEngine(deps: EngineDeps) {
      * that the owner had already put in Done stays there and records the
      * merge too, so that its card can show the pull request as merged.
      */
-    async markMerged(root: string, url: string) {
-      return change(root, async (store, index, commits) => {
+    async markMerged(url: string) {
+      return change(async (store, index, commits) => {
         const wanted = normaliseUrl(url)
         const rows = index.rows.filter((row) => row.pullRequests.includes(wanted) && !row.merged?.includes(wanted))
         const moved: Task[] = []
@@ -943,10 +992,12 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async features(root: string): Promise<FeatureView[]> {
-      const store = await board(root)
+    /** The features of the board, or of one project, each with its tasks counted by lane. */
+    async features(project?: string): Promise<FeatureView[]> {
+      await board()
       const [index, features] = await Promise.all([store.readIndex(), store.readFeatures()])
       return features
+        .filter((feature) => project === undefined || feature.project === project)
         .map((feature) => {
           const counts = emptyCounts()
           for (const row of index.rows) {
@@ -958,55 +1009,31 @@ export function createEngine(deps: EngineDeps) {
         .sort((a, b) => a.createdAt - b.createdAt)
     },
 
-    async addFeature(root: string, name: string, body: string): Promise<Feature> {
-      return change(root, async (store, index) => {
-        if (index.features.some((feature) => feature.name.toLowerCase() === name.trim().toLowerCase())) {
+    async addFeature(project: string, name: string, body: string): Promise<Feature> {
+      return change(async (store, index) => {
+        if (index.features.some((feature) => feature.project === project && feature.name.toLowerCase() === name.trim().toLowerCase())) {
           throw new OpError('conflict', `There is already a feature named ${name.trim()}.`)
         }
         // Always a new feature: a name that looks like an id, such as "f1",
         // is still a name.
-        const feature = await createFeature(store, index, name.trim(), body)
+        const feature = await createFeature(store, index, project, name.trim(), body)
         await store.writeIndex(index)
         return feature
       })
     },
 
-    async editFeature(root: string, id: string, input: { name?: string; body?: string; archived?: boolean }): Promise<Feature> {
-      return change(root, async (store, index) => {
-        const feature = await store.readFeature(id)
-        const row = index.features.find((known) => known.id === id)
-        if (!feature || !row) throw new OpError('not_found', `There is no feature ${id} on this board.`)
-        if (input.name !== undefined) {
-          const clash = index.features.find((known) => known.id !== id && known.name.toLowerCase() === input.name?.toLowerCase())
-          if (clash) throw new OpError('conflict', `There is already a feature named ${input.name}.`)
-          feature.name = input.name
-          row.name = input.name
-        }
-        if (input.body !== undefined) feature.body = input.body
-        if (input.archived !== undefined) {
-          feature.archived = input.archived
-          row.archived = input.archived
-        }
-        feature.updatedAt = deps.now()
-        await store.writeFeature(feature)
-        await store.writeIndex(index)
-        return feature
-      })
+    async settings(): Promise<BoardSettings> {
+      return store.readSettings()
     },
 
-    async settings(root: string): Promise<BoardSettings> {
-      return storeFor(root).readSettings()
-    },
-
-    async setSettings(root: string, patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
-      const settings = await this.writeSettings(root, patch)
-      if (patch.cli) await this.clearFailedLaunches(root)
+    async setSettings(patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
+      const settings = await this.writeSettings(patch)
+      if (patch.cli) await this.clearFailedLaunches()
       return settings
     },
 
-    async writeSettings(root: string, patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
-      return lock(root, async () => {
-        const store = storeFor(root)
+    async writeSettings(patch: { pickUpReady?: boolean; maxAgents?: number; cli?: string | null; model?: string | null }) {
+      return lock(async () => {
         const settings = await store.readSettings()
         if (patch.pickUpReady !== undefined) settings.pickUpReady = patch.pickUpReady
         if (patch.maxAgents !== undefined) {

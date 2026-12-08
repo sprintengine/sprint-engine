@@ -2,9 +2,12 @@
 // stand-in sources the test drives, for the tests of what the board does by
 // itself.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import {
   getPullRequestService,
   getUsageLimitsService,
+  type MainHost,
   type McpConnectionMetadata,
   type McpToolResult,
   type ModulePullRequestService,
@@ -13,10 +16,98 @@ import {
 import { createFakeMainHost, type FakeUsageLimitWindow } from '@builddog/extension-sdk/testing'
 
 import { createWorker } from '../extension/src/main'
+import type { OwnerOperation } from '../extension/src/owner'
 import { limitsFrom, pullRequestsFrom } from '../extension/src/sources'
 import { manifest } from './manifest'
 
 export const ROOT = '/Users/dev/projects/app'
+
+/**
+ * BuildDog ends a call when it answers, and refuses what work set going by
+ * that call asks of it afterwards. The fake host does not, so the harness
+ * does: the worker starts as its own work, which never ends; each tool call,
+ * each viewer's subscribe and action, and each delivery to a listener that a
+ * call handed over is a call of its own; and a service that is called for a
+ * call that has ended rejects, as BuildDog's does.
+ */
+const OWN = 'own work'
+
+export function gated(host: MainHost) {
+  const calls = new AsyncLocalStorage<string>()
+  const ended = new Set<string>()
+  const late: string[] = []
+  let made = 0
+  const refusal = (what: string): Error | null => {
+    const id = calls.getStore()
+    if (id === undefined || !ended.has(id)) return null
+    late.push(what)
+    return new Error('The extension called BuildDog for a call that has already ended, so BuildDog refused it.')
+  }
+  const call = <T>(work: () => T): T => {
+    const id = `call ${++made}`
+    let answer: T
+    try {
+      answer = calls.run(id, work)
+    } catch (error) {
+      ended.add(id)
+      throw error
+    }
+    if (answer instanceof Promise) void answer.finally(() => ended.add(id)).catch(() => undefined)
+    else ended.add(id)
+    return answer
+  }
+  // A listener that the worker's own work handed over hears as its own work; one that a call handed over hears as a call of its own.
+  const delivered = (arg: unknown): unknown => {
+    if (typeof arg !== 'function') return arg
+    const own = calls.getStore() === OWN
+    return (...args: unknown[]) => (own ? calls.run(OWN, () => arg(...args)) : call(() => arg(...args)))
+  }
+  const gate = <T>(service: T, name: string): T =>
+    service && typeof service === 'object'
+      ? (new Proxy(service as object, {
+          get(target, key) {
+            const value = Reflect.get(target, key)
+            if (typeof value !== 'function') return value
+            return (...args: unknown[]) => {
+              const refused = refusal(`${name}.${String(key)}`)
+              if (refused) return Promise.reject(refused)
+              return value.apply(target, args.map(delivered))
+            }
+          },
+        }) as T)
+      : service
+  const gatedHost = new Proxy(host, {
+    get(target, key) {
+      const value = Reflect.get(target, key)
+      if (key === 'getService' || key === 'requireService') {
+        return (token: { key: string }) => gate(value.call(target, token), token.key)
+      }
+      if (key === 'registerPanels') {
+        // A viewer's subscribe and each of its actions are calls of their own.
+        return (panels: ReadonlyArray<{ id: string; server: Record<'subscribe' | 'receive' | 'reopen', (...args: unknown[]) => unknown> }>) => {
+          for (const panel of panels) {
+            const server = panel.server
+            for (const method of ['subscribe', 'receive', 'reopen'] as const) {
+              const inner = server[method].bind(server)
+              server[method] = (...args: unknown[]) => call(() => inner(...args))
+            }
+          }
+          return value.call(target, panels)
+        }
+      }
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return {
+    host: gatedHost,
+    /** Runs the worker's start as its own work. */
+    own: <T>(work: () => T): T => calls.run(OWN, work),
+    /** Runs one call, which ends when it answers. */
+    call,
+    /** What the worker asked of BuildDog for a call that had ended: empty, or BuildDog would have refused it. */
+    late,
+  }
+}
 
 type SetupOptions = {
   limitClis?: string[]
@@ -32,6 +123,8 @@ type SetupOptions = {
   /** How long the worker waits for the first reading of the limits (ms), with a wrapped usage limits service. */
   limitsReadyTimeout?: number
   capabilities?: readonly string[]
+  /** More workspaces than the project's own, such as one of a second project. */
+  workspaces?: Array<{ id: string; name: string; folderPath: string; mode: 'standard' }>
   /** Permissions that the owner did not grant, which the fake host then refuses. */
   withhold?: readonly string[]
   /** Runs before the worker starts, as the app would have done before it closed. */
@@ -54,7 +147,7 @@ export async function setup(options: SetupOptions = {}) {
   const withheld = new Set(options.withhold ?? [])
   const fake = createFakeMainHost({
     manifest: { ...manifest, permissions: (manifest.permissions ?? []).filter((permission) => !withheld.has(permission)) },
-    workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }],
+    workspaces: [{ id: 'ws-app', name: 'App', folderPath: ROOT, mode: 'standard' }, ...(options.workspaces ?? [])],
     now: () => clock,
     ...(options.storage ? { storage: options.storage } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
@@ -98,7 +191,10 @@ export async function setup(options: SetupOptions = {}) {
   const wrap = options.pullRequestService
   const wrapLimits = options.usageLimitsService
   const say = (message: string) => logs.push(message)
-  const worker = createWorker(fake.host, {
+  const calls = gated(fake.host)
+  const tools = fake.tools.call.bind(fake.tools)
+  fake.tools.call = ((...args: Parameters<typeof tools>) => calls.call(() => tools(...args))) as typeof fake.tools.call
+  const worker = calls.own(() => createWorker(calls.host, {
     now: () => clock,
     ticking: false,
     // Without a wrapper, the worker reaches the fake host's pull request
@@ -117,23 +213,29 @@ export async function setup(options: SetupOptions = {}) {
     projectOf: (folder) => folder.replace(/-worktrees\/[^/]+$/, ''),
     // How long a send back waits for the chat to take the note: short, so a held send does not slow the tests.
     sendWait: 20,
-  })
-  // The board's surface was opened once, which registers the board.
-  await worker.boards.rootFor('ws-app')
+  }))
+  // The board was opened once from the project, which remembers the project.
+  await worker.projects.projectFor('ws-app')
   await worker.engine.rememberHome(ROOT, 'ws-app', true)
   const boardCli = options.boardCli === undefined ? 'claude-code' : options.boardCli
-  if (boardCli) await worker.engine.setSettings(ROOT, { cli: boardCli })
+  if (boardCli) await worker.engine.setSettings({ cli: boardCli })
   return {
     fake,
     worker,
+    /** What the worker asked of BuildDog for a call that had already answered; BuildDog refuses each of these. */
+    late: calls.late,
+    /** Runs an owner's operation in the test's project, as the board's panel does for a viewer of it. */
+    run: (name: OwnerOperation, params: Record<string, unknown>) => worker.owner.run(name, params, { project: ROOT }),
     engine: worker.engine,
     owner: { kind: 'owner' } as const,
     /** Waits until the queue is idle and every message that the worker sent has been answered. */
     settled: async () => {
       for (;;) {
         await worker.launcher.settled()
-        if (!(await worker.launcher.sendsSettled())) return
+        if (!(await worker.launcher.sendsSettled())) break
       }
+      await worker.panel?.settled()
+      if (calls.late.length > 0) throw new Error(`BuildDog would have refused these calls, made after their call had answered: ${calls.late.join(', ')}`)
     },
     /** Answers every send that is being held, and stops holding new ones. */
     releaseSends: () => {
@@ -206,5 +308,5 @@ export async function reopen(first: Awaited<ReturnType<typeof setup>>, closedFor
   first.worker.launcher.stop()
   const store = first.fake.services.storage
   const copy = (root?: string) => Object.fromEntries(store.keys(root).map((key) => [key, store.peek(key, root)]))
-  return setup({ ...options, clock: first.now() + closedFor, storage: { global: copy(), workspaces: { [ROOT]: copy(ROOT) } } })
+  return setup({ ...options, clock: first.now() + closedFor, storage: { global: copy() } })
 }

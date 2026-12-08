@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import type { McpConnectionMetadata, McpToolResult } from '@builddog/extension-sdk'
 import { createFakeMainHost } from '@builddog/extension-sdk/testing'
 
-import { activate } from '../extension/src/main'
+import { createWorker } from '../extension/src/main'
+import type { OwnerOperation } from '../extension/src/owner'
 import { TOOL_SPECS } from '../extension/src/tools'
 import { manifest } from './manifest'
 
@@ -29,10 +30,12 @@ const chat = (agentId: string, workspaceId = 'ws-app', cliId = 'claude-code'): M
 
 function setup(workspaces = WORKSPACES) {
   const fake = createFakeMainHost({ manifest, workspaces })
-  activate(fake.host)
+  const worker = createWorker(fake.host)
   const call = (name: string, args: Record<string, unknown>, metadata: McpConnectionMetadata = chat('agent-a')) =>
     fake.tools.call(name, args, metadata)
-  return { fake, call }
+  /** Runs an owner's operation, as the board's panel does for a viewer in the first project. */
+  const run = (name: OwnerOperation, params: Record<string, unknown>) => worker.owner.run(name, params, { project: ROOT })
+  return { fake, call, run }
 }
 
 const textOf = (result: McpToolResult): string =>
@@ -74,6 +77,38 @@ test('a chat in a worktree reaches the same board as the main checkout', async (
   assert.equal(textOf(await call('sprint_list', {}, chat('agent-c', 'ws-other'))), 'No tasks match.')
 })
 
+test('one board holds every project: each chat lists and takes its own project\'s tasks, and reads any task by id', async () => {
+  const { call, fake } = setup()
+  await call('sprint_add', { title: 'App work', feature: 'Search' })
+  await call('sprint_add', { title: 'Other work', feature: 'Search' }, chat('agent-c', 'ws-other'))
+  assert.match(textOf(await call('sprint_list', {})), /^t1 \[Triage\] App work; feature Search$/)
+  assert.match(textOf(await call('sprint_list', {}, chat('agent-c', 'ws-other'))), /^t2 \[Triage\] Other work; feature Search$/)
+  // Ids are unique on the board, so a chat reads any task by its id, but notes and links only on its own project's tasks.
+  assert.match(textOf(await call('sprint_get', { id: 't2' })), /# t2 Other work/)
+  refused(await call('sprint_note', { id: 't2', text: 'Seen from the app.' }), /^Task t2 belongs to another project, so this chat may not add a note to it\. sprint_get still reads it\.$/)
+  refused(await call('sprint_link', { id: 't2', kind: 'other', url: 'https://example.com' }), /may not add a link to it/)
+  assert.equal((await call('sprint_note', { id: 't2', text: 'Seen in its own project.' }, chat('agent-c', 'ws-other'))).isError, undefined)
+  assert.equal((await call('sprint_note', { id: 't1', text: 'Seen from the app.' })).isError, undefined)
+  // Each project has its own feature of the same name.
+  const index = fake.services.storage.peek('index') as { features: Array<{ id: string; project: string; name: string }> }
+  assert.deepEqual(
+    index.features.map((feature) => [feature.id, feature.project, feature.name]),
+    [
+      ['f1', ROOT, 'Search'],
+      ['f2', '/Users/dev/projects/other', 'Search'],
+    ],
+  )
+})
+
+test('a chat never takes another project\'s task, and its next Ready task is its own project\'s', async () => {
+  const { call, fake } = setup()
+  await call('sprint_add', { title: 'Other work' }, chat('agent-c', 'ws-other'))
+  const board = fake.services.storage.peek('index') as { rows: Array<{ id: string; project: string }> }
+  assert.deepEqual(board.rows.map((row) => row.project), ['/Users/dev/projects/other'])
+  refused(await call('sprint_take', { id: 't1' }), /belongs to another project/)
+  assert.match(textOf(await call('sprint_take', {})), /No task of this project is Ready/)
+})
+
 test('sprint_add with in_progress makes the calling chat the holder', async () => {
   const { call } = setup()
   await call('sprint_add', { title: 'Doing it', lane: 'in_progress' }, chat('agent-a'))
@@ -97,7 +132,7 @@ test('two chats calling sprint_take at once: one holds the task and the other is
   const results = [a, b]
   assert.equal(results.filter((result) => !result.isError).length, 1)
   refused(results.find((result) => result.isError) as McpToolResult, /Only a Ready task can be taken/)
-  const record = storage.peek('task.t1', ROOT) as { holder: { agentId: string } }
+  const record = storage.peek('task.t1') as { holder: { agentId: string } }
   assert.ok(['agent-a', 'agent-b'].includes(record.holder.agentId))
 })
 
@@ -105,7 +140,7 @@ test('sprint_take with no task Ready says so plainly', async () => {
   const { call } = setup()
   const result = await call('sprint_take', {})
   assert.equal(result.isError, undefined)
-  assert.match(textOf(result), /No task is Ready/)
+  assert.match(textOf(result), /No task of this project is Ready/)
 })
 
 test('a call that BuildDog did not verify may list, read and add to Triage, and nothing more', async () => {
@@ -194,11 +229,11 @@ test('a pull request link is an https address of at most 300 characters', async 
 })
 
 test('agents cannot link the app’s own addresses, and the owner can', async () => {
-  const { call, fake } = setup()
+  const { call, run } = setup()
   await call('sprint_add', { title: 'A', lane: 'in_progress' })
   refused(await call('sprint_link', { id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-b' }), /must be an http or https address/)
   refused(await call('sprint_add', { title: 'B', links: [{ kind: 'other', url: 'builddog://settings' }] }), /must be an http or https address/)
-  const owner = await fake.methods.operate('task.link', { workspaceId: 'ws-app', id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-a' })
+  const owner = await run('task.link', { id: 't1', kind: 'chat', url: 'builddog://chat/ws-app/agent-a' })
   assert.ok(owner.ok)
 })
 

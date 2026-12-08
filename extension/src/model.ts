@@ -1,6 +1,10 @@
 // The board's records: tasks, features and the board's own settings, and the
 // small rules that every writer shares. Nothing here touches BuildDog, so the
 // rules are easy to test on their own.
+//
+// There is one board on each server, and it holds the tasks of every project
+// on it. A task and a feature each name their project by its folder: the main
+// checkout of the project, whichever worktree the work happens in.
 
 export const LANES = ['triage', 'ready', 'in_progress', 'in_review', 'done'] as const
 export type Lane = (typeof LANES)[number]
@@ -124,6 +128,8 @@ export type Launch = {
 
 export type Task = {
   id: string
+  /** The folder of the project that the task belongs to: its main checkout. */
+  project: string
   title: string
   body: string
   featureId?: string
@@ -164,6 +170,8 @@ export type Task = {
 
 export type Feature = {
   id: string
+  /** The project that the feature belongs to. Two projects may each have a feature of the same name. */
+  project: string
   name: string
   body: string
   archived: boolean
@@ -174,6 +182,7 @@ export type Feature = {
 /** One task as the index keeps it: enough for a list, never the body or the log. */
 export type TaskRow = {
   id: string
+  project: string
   title: string
   lane: Lane
   order: number
@@ -200,7 +209,7 @@ export type TaskRow = {
   updatedAt: number
 }
 
-export type FeatureRow = { id: string; name: string; archived: boolean }
+export type FeatureRow = { id: string; project: string; name: string; archived: boolean }
 
 export type BoardIndex = {
   version: 1
@@ -208,8 +217,8 @@ export type BoardIndex = {
   nextFeature: number
   rows: TaskRow[]
   features: FeatureRow[]
-  /** A workspace of this project that chats for the board can be started from. */
-  homeWorkspaceId?: string
+  /** For each project, a workspace of it that the board's chats for that project can be started from. */
+  homes?: Record<string, string>
 }
 
 export type BoardSettings = {
@@ -272,6 +281,7 @@ export function normaliseTaskId(value: unknown): string | null {
 export function rowOf(task: Task): TaskRow {
   const row: TaskRow = {
     id: task.id,
+    project: task.project,
     title: task.title,
     lane: task.lane,
     order: task.order,

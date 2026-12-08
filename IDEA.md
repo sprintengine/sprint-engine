@@ -6,8 +6,15 @@ brief for an agent that works on the extension.
 
 ## What it does
 
-- Five lanes: Triage, Ready, In progress, In review and Done. Features are
-  listed beside the board with their counts per lane.
+- One board for the server, with five lanes: Triage, Ready, In progress, In
+  review and Done. Each task belongs to a project. The projects, and the
+  features of the chosen one, are listed beside the board with their
+  progress, and each viewer chooses which it shows. A board opened from
+  inside a project starts on that project.
+- The board is a surface panel that the worker owns, so every BuildDog
+  client draws it, and every change, an agent's included, shows on every
+  open board at once. A card moves by drag or by keyboard, and a task opens
+  in a drawer to be read and edited.
 - Agents record their own work with seven `sprint_*` MCP tools, and a skill
   tells them when to use each one.
 - When the board's setting is on, a task that enters Ready starts a chat for
@@ -29,5 +36,5 @@ brief for an agent that works on the extension.
 ## Out of scope
 
 - Specifications, roles, gates and breaking up tasks.
-- The task's detail beside the board, which waits on the SDK's drawer, menu,
-  dialog, agent picker and time input. Pressing a card selects it for now.
+- A board of its own for each project. One board for the server, with a
+  filter by project, shows everything that the agents are doing in one place.

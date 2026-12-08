@@ -24,7 +24,7 @@
     "mcpTools": [
       {
         "name": "sprint_list",
-        "description": "List the tasks on this project's board as short rows: id, title, lane, feature, who holds it and any review request. Use it to see what is already on the board before you add a task, or to find the id of a task you were told about. It never returns task bodies, so it is cheap; call sprint_get to read one task. Done and archived tasks are left out unless you ask for the done lane or set includeDone.",
+        "description": "List this project's tasks on the board as short rows: id, title, lane, feature, who holds it and any review request. Use it to see what is already on the board before you add a task, or to find the id of a task you were told about. It never returns task bodies, so it is cheap; call sprint_get to read one task. Done and archived tasks are left out unless you ask for the done lane or set includeDone.",
         "access": "read",
         "inputSchema": {
           "type": "object",
@@ -139,7 +139,7 @@
       },
       {
         "name": "sprint_take",
-        "description": "Take a Ready task, so that this chat holds it and it moves to In progress. Name the task with id, or leave id out to take the next Ready task in the owner's order. Taking is atomic: when another agent took the task first you are told so, and you should not work on it. Call this before you start work on a task from the board. It answers with the task in full.",
+        "description": "Take a Ready task, so that this chat holds it and it moves to In progress. Name the task with id, or leave id out to take this project's next Ready task in the owner's order. Taking is atomic: when another agent took the task first you are told so, and you should not work on it. Call this before you start work on a task from the board. It answers with the task in full.",
         "access": "operate",
         "inputSchema": {
           "type": "object",
@@ -154,7 +154,7 @@
       },
       {
         "name": "sprint_note",
-        "description": "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short.",
+        "description": "Add a note to a task's log. Use it for what a later reader should know: a decision and why you made it, something you found, what is left to do, or why you stopped. The log keeps only its 200 most recent notes, so keep each note short. Only a task of this chat's own project takes a note.",
         "access": "operate",
         "inputSchema": {
           "type": "object",
@@ -177,7 +177,7 @@
       },
       {
         "name": "sprint_link",
-        "description": "Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges.",
+        "description": "Attach a link to a task: the pull request you opened (kind pull_request), a mock-up (mockup), a chat (chat) or anything else (other). Attach your pull request as soon as you open it, because the task moves to Done by itself when that pull request merges. Only a task of this chat's own project takes a link.",
         "access": "operate",
         "inputSchema": {
           "type": "object",
@@ -247,8 +247,7 @@
         "id": "board",
         "title": "Sprint board",
         "icon": "check",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "ui": "surface"
       }
     ]
   }

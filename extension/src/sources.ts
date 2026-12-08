@@ -67,6 +67,12 @@ export type LimitSource = {
    * reading arrives.
    */
   ready(): Promise<void>
+  /**
+   * Reads the limits again. BuildDog tells a listener only of a change that
+   * it would act on, never of a newer reading that says the same, so the
+   * board reads again at each check to learn that a limit is still lifted.
+   */
+  refresh(): Promise<void>
   /** Stops listening, when the worker stops. */
   close(): void
 }
@@ -80,7 +86,14 @@ export function silentPullRequests(): PullRequestSource {
 
 /** A limit source that knows no limits, for a BuildDog without the service. */
 export function unknownLimits(): LimitSource {
-  return { current: () => UNKNOWN_LIMIT, supported: () => [], onChange: () => () => {}, ready: async () => {}, close: () => {} }
+  return {
+    current: () => UNKNOWN_LIMIT,
+    supported: () => [],
+    onChange: () => () => {},
+    ready: async () => {},
+    refresh: async () => {},
+    close: () => {},
+  }
 }
 
 /**
@@ -339,6 +352,18 @@ export function limitsFrom(
       return () => listeners.delete(listener)
     },
     ready: () => ready,
+    async refresh() {
+      let read: UsageLimits
+      try {
+        read = await service.get()
+      } catch {
+        // The last reading stands until a later one comes.
+        return
+      }
+      const before = JSON.stringify(latest)
+      latest = read
+      if (JSON.stringify(read) !== before) tell()
+    },
     close() {
       listeners.clear()
       try {

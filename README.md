@@ -1,8 +1,9 @@
 # Sprint Engine
 
 Sprint Engine is a task board for BuildDog that agents keep up to date
-themselves. It has five lanes, and the features of the project are listed
-beside it with how far along each one is. Agents record their own work on it
+themselves. It has five lanes, and the projects on the server are listed
+beside it with how far along each one is. There is one board for the server,
+and each task belongs to a project. Agents record their own work on it
 through tools that the extension gives them, and the board can start an agent
 on every task you mark Ready.
 
@@ -32,8 +33,9 @@ The five lanes mean this:
   request merges. No agent can move a task out of Done, so for agents a fix
   after Done is a new task. You can still move a task out of Done yourself.
 
-A feature is a named group of tasks. The board counts each feature's tasks in
-every lane, so a surface can draw its progress.
+A feature is a named group of tasks within one project. Two projects may each
+have a feature of the same name. The board counts each project's and each
+feature's tasks in every lane, and draws their progress.
 
 ## How agents record their work
 
@@ -44,12 +46,12 @@ project it means, and the chat that takes a task is recorded as its holder.
 
 | Tool | What it is for |
 | --- | --- |
-| `sprint_list` | Lists the board as short rows: id, title, lane, feature, holder and any question for you. It never returns bodies, so it is cheap. It takes `lane`, `feature`, `text` and `includeDone`, all optional. Done is left out unless asked for. |
-| `sprint_get` | Reads one task in full, with its body, links and log. It takes `id`. |
+| `sprint_list` | Lists the tasks of the project that the calling chat works in, as short rows: id, title, lane, feature, holder and any question for you. It never returns bodies, so it is cheap. It takes `lane`, `feature`, `text` and `includeDone`, all optional. Done is left out unless asked for. |
+| `sprint_get` | Reads one task in full, with its body, links and log. It takes `id`. A chat may read a task of any project. |
 | `sprint_add` | Records a task. It takes `title`, and optionally `body`, `feature`, `lane` and `links`. An agent adds to Triage, or to In progress when it is doing the work itself, and then its chat holds the task. Agents cannot add to Ready. |
-| `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the next Ready task in your order. Taking is atomic: two agents can never hold one task. |
-| `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. |
-| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. It is refused on a task that another chat holds. Addresses of the app's own chats are refused, because the holder is recorded from the call. |
+| `sprint_take` | Takes a Ready task, so that the calling chat holds it. It takes `id`, or no id for the project's next Ready task in your order. A chat cannot take another project's task. Taking is atomic: two agents can never hold one task. |
+| `sprint_note` | Adds a note to a task's log. It takes `id` and `text`. It is refused on another project's task. |
+| `sprint_link` | Attaches a link. It takes `id`, `kind` (`pull_request`, `mockup`, `chat` or `other`), `url` and an optional `title`. It is refused on a task that another chat holds, and on another project's task. Addresses of the app's own chats are refused, because the holder is recorded from the call. |
 | `sprint_review` | Moves a task to In review with a one-line question for you. It takes `id` and `request`. Only the chat that holds the task can do this. |
 
 Task ids look like `t12`. The tools also accept `12`, `#12` and `T12`.
@@ -85,6 +87,11 @@ At most a set number of these chats work at once; the default is three. The
 other Ready tasks wait, in your order, and start as the board's chats finish
 their turns. A chat counts while it is starting, working or waiting for an
 approval.
+
+The board is one for the server, so the number of agents at once counts the
+chats of every project. A task's chat starts in a workspace of the task's own
+project: the one that the board was last opened from in that project, while it
+is open, or else any open workspace of it.
 
 You can also say when a task starts: as soon as an agent is free, at a set
 time, or when its plan limit resets (see below). A task with a start stays in
@@ -219,15 +226,21 @@ keeps within that:
 
 ## Where the board is kept
 
-Each project has its own board, in the extension's storage for that project.
-BuildDog keeps that storage outside the project's folder, so it never shows in
-`git status`. A chat working in a worktree reaches the same board as your own
-checkout.
+There is one board for the server, in the extension's own storage. BuildDog
+keeps that storage outside every project's folder, so it never shows in
+`git status`. Each task names its project by the folder of the project's main
+checkout. A chat working in a worktree belongs to the same project as your own
+checkout, and an agent's tools list, add and take only the tasks of the
+project that its chat works in. Task ids are one series for the whole board.
 
 Each task is one stored value, and so is each feature. Beside them an index
 keeps one short row per task, so listing the board reads one value and never a
-task's body. Archived tasks have their rows in a value of their own. A lost
-index is rebuilt from the tasks.
+task's body. That one index holds the live tasks of every project on the
+server, and BuildDog stores a value of at most 1 MB. A full index refuses a
+new task with a sentence that asks you to archive tasks in Done. A row takes
+about 250 bytes for a task with a short title, so the index holds about 4,000
+live tasks, and fewer when their titles are long. Archived tasks have their rows in a value of their own, with the same
+limit. A lost index is rebuilt from the tasks.
 
 BuildDog caps one stored value at 1 MB, so a task stays well under it. A task
 keeps at most 20 links, of which at most 10 are pull requests, and a pull
@@ -241,7 +254,7 @@ good makes room.
 A change writes the task first and the index second. If the second write
 fails, or the worker stops between the two, the task's own record wins: the
 next read of that task repairs its row, and a new task never takes the id of
-one that the index lost. The first time the worker reaches a board after it
+one that the index lost. The first time the worker reads the board after it
 starts, it also compares the index with the stored tasks and features. It adds
 a row for each record that the index lacks, and drops each row whose record is
 gone.
@@ -250,15 +263,14 @@ gone.
 
 BuildDog runs one worker process for the extension, but it hands that process
 each call as it arrives, so two agents calling `sprint_take` at the same
-moment run side by side. Every change to a board therefore runs under a lock
-that belongs to that board, inside the worker: the change reads the task,
-decides, writes the task and the index, and only then lets the next change to
-that board begin. The second of two takes reads the task after the first one
+moment run side by side. Every change to the board therefore runs under one
+lock inside the worker: the change reads the task, decides, writes the task
+and the index, and only then lets the next change begin. The second of two takes reads the task after the first one
 saved its holder, and is refused. A chat the board is starting for a task is
 recorded under the same lock, and a take that names that task waits for it.
 
-The guarantee holds within one running BuildDog. Two BuildDog apps running at
-once against one project would each run a worker, and the storage service
+The guarantee holds within one running BuildDog. Two BuildDog servers running
+at once against one storage would each run a worker, and the storage service
 offers no conditional write that could settle a race between them.
 
 ## The worker runs in the background
@@ -270,13 +282,20 @@ minutes, and its listeners stop with it. The other way to hear chats finish is
 an event that needs permission to read every chat on the machine. A background
 worker needs no more than the chats it started.
 
+BuildDog ends a call when it answers, and refuses anything that work set going
+by that call asks of it afterwards. The board is drawn again after an agent's
+tool call, a viewer's action or the panel's load has changed it, often after
+that call has answered. So drawing the board runs as the worker's own work,
+which a background worker may do at any time. The test harness refuses such
+calls the way BuildDog does, so a test fails if some work outlives its call.
+
 ## Permissions
 
 | Permission | Why the board needs it |
 | --- | --- |
 | `tools:contribute` | To give agents the seven `sprint_*` tools. |
-| `storage:own` | To keep each project's board in the extension's own storage. |
-| `workspace:read` | To find the project of the workspace a call comes from, and a workspace to start chats in. |
+| `storage:own` | To keep the board in the extension's own storage. |
+| `workspace:read` | To find the project of the workspace that a call or a viewer comes from, and a workspace to start chats in. |
 | `conversation:own` | To start chats for Ready tasks, send them your notes, see whether they are still working, and tell them to carry on after a plan limit resets. |
 | `pull-requests:read` | To have BuildDog watch the pull requests that tasks link, so that a task moves to Done when its pull request merges. |
 | `limits:read` | To read your plans' limits, so that the board starts no chat on a CLI and model at its limit, can start a task when a limit resets, and can see that a limit stopped one of its chats. |
@@ -287,156 +306,161 @@ no task moves to Done by itself. Without `limits:read`, nothing waits for a
 plan limit, and a start at the limit's reset is refused with a sentence that
 says why.
 
-## For a surface
-
-The board is drawn by a surface that calls the worker's methods. Each method
-takes the `workspaceId` the surface is open in:
-
-- `board.get` (read) answers the project's name, the lanes with their tasks,
-  the features with their counts per lane, the settings, how many chats are
-  working and on which tasks, and which CLIs may wait for a limit to reset.
-  Each task's row carries what a card shows: its latest written note, whether
-  it links a mock-up, and when it entered its lane.
-- `board.archived` (read) answers the rows of the archived tasks, the most
-  recently changed first.
-- `task.get` (read) answers one task in full. `task.detail` (read) answers
-  the same task with what only the worker knows: the pull requests that
-  closed without a merge, and the name of the chat that holds it when the
-  board started that chat.
-- `task.add`, `task.edit`, `task.move` (with a lane and a place in it),
-  `task.archive`, `task.delete` (for good; a task that is not archived yet
-  is archived first, which stops the chat that the board started for it),
-  `task.note`, `task.link`, `task.send-back`, `task.set-start` (now, a time
-  that is not in the past, the limit's reset, or none) and `task.set-agent`
-  (a CLI and model, or none to follow the board's).
-- `feature.list` (read), `feature.add` and `feature.edit`.
-- `settings.get` (read) and `settings.set`.
-
-Three of these guard against a surface that has not caught up. `task.edit`
-takes `titleWas`, the title that the owner started editing from, and
-`bodyMark`, a short mark of the body that they started from, and refuses to
-change a field that has changed since. `task.move`
-takes `from`, the lane that the owner saw the task in, for a move that only
-makes sense from there, and refuses it once the task has left that lane.
-`task.send-back` is refused unless the task is still in review and not
-archived. Each refusal is a conflict that says where the task stands now.
-
-The worker pushes `board.changed` with the board's short name after every
-change, and when a linked pull request closes without a merge or opens
-again, and the surface reads the board again. The types of every method are
-in `extension/src/methods.ts` as `SprintMethods`.
-
 ## The board panel
 
-The board is a panel drawn with BuildDog's own components, so it looks and
-moves like the app's own boards in light and dark. Its source is
-`extension/src/panel.tsx`, with its parts in `extension/src/board/`.
+The board is a surface panel. The worker owns it: it builds the layout from
+the catalogue's components with the SDK's builders, keeps the data, and
+answers every action. Every BuildDog client draws it with its own controls,
+in a window, in a browser tab or on a paired device, in light and dark. Its
+source is `extension/src/panel.ts`, with what it shows worked out in
+`extension/src/board.ts`, `extension/src/cards.ts` and
+`extension/src/detail.ts`. The panel's actions run the owner's operations in
+`extension/src/owner.ts`, which check what a client sent and refuse with a
+sentence.
 
-- The header has the board's name, the project, the board's agent, the
+- The header has a field that adds a task to Triage, the board's agent, the
   switch that lets agents pick up Ready tasks, with how many may work at
   once, and a button that lists the archived tasks. The board's agent is the
-  CLI and model that a task without its own runs on, and it is chosen with
-  BuildDog's own agent picker. The worker turns pick-up on only for a board
-  with a default CLI, so a board without one shows the switch off and
-  disabled. Its picker then stands on BuildDog's first runtime, which the
-  board has not chosen, so a short sentence beside it says what to do.
-- The features are listed beside the board. Everything comes first, then
-  each feature with how many of its tasks are done and a bar of done, in
-  review, in progress and the rest. Pressing a feature shows only its tasks,
-  and a task added while a feature is shown belongs to it. A field under the
-  list adds a feature. The list draws at most 40 features, in the order they
-  were added, and a sentence under it says how many more there are. The
-  feature that the board shows is always drawn. A feature's name is cut to
-  60 characters on its row.
+  CLI and model that a task without its own runs on, chosen with BuildDog's
+  own agent picker. The worker turns pick-up on only for a board with a
+  default CLI, so without one the switch is off and disabled, and a short
+  sentence beside the picker says what to do.
+- Beside the board, "Every project" comes first, then each project by its
+  folder's name, each with how many of its tasks are done and a bar of done,
+  in review, in progress and the rest. Pressing a row shows only that
+  project's tasks. The chosen project's features are listed under it, and
+  pressing one shows only its tasks. A field under the list adds a feature to
+  the chosen project. A project is listed while it has tasks or features, or
+  while the board is open in one of its workspaces.
+- A board opened from inside a project starts on that project, and one press
+  on "Every project" shows them all. A board opened outside any project shows
+  every project. What a viewer shows is its own, so choosing a project in one
+  window changes no other window. While every project is shown, each card
+  ends with its project's name.
+- A task added while a project or a feature is shown goes to it. While every
+  project is shown, it goes to the project that the board was opened from,
+  and a board opened outside any project asks you to choose one first.
 - The five lanes each have their stage's glyph, their count, and words that
   say what an empty lane means. A card moves by drag, or by Option and an
   arrow key (Alt off macOS), to any lane, Done included, because the owner
-  may move a task anywhere. A field at the foot of Triage adds a task.
-- A lane draws at most 50 cards, and Done draws the 20 tasks that entered
-  it last, newest first. Each lane's count is its real total, and its foot
-  says how many tasks it does not show. BuildDog refuses a render of more
-  than 5,000 nodes or 512 KiB, and the board and the task's drawer are one
-  render, so a board of every card would pass both. A card's title and
-  supporting line are cut to 120 characters, and the agent's names to 64,
-  so that no card can carry enough to break the limit. The full text stays
-  in the task.
+  may move a task anywhere. Its context menu also moves it to the end of any
+  other lane, archives it, or deletes it after asking.
 - A card shows the title and one supporting line: the question for you in
   review, why the board could not start a chat for it, or else its latest
   note. Its footer shows the agent's CLI as its mark with the model in the
   tooltip, a working mark while one of the board's chats works on it, the
   pull request's mark and number, a mark when it links a mock-up, when it
   starts or until when it waits for a plan limit, and how long it has been in
-  its lane. A card shows the agent's mark only, never its name in words.
-- A card has a context menu, opened with a right-click, Shift+F10 or the
-  context menu key: move the task to any other lane, archive it, or delete
-  it.
+  its lane.
 
-The panel draws a move or an add from its own state at once, and sends it to
-the worker. Moves go one at a time, in order. It reads the board again on
-every `board.changed`, and keeps drawing what the worker has not confirmed
-yet on top of what it read, so a card never jumps back while it is saved. A
-move that the worker refuses puts the card back and says why in a toast.
+A move is drawn at once and sent when you let go. The worker places the card
+before the card that it was dropped in front of, and every open board draws
+the move. A move that the worker refuses, such as one of a task that an agent
+moved meanwhile, puts the card back, and BuildDog shows the worker's
+sentence. A change that an agent makes through the tools reaches every open
+board in the same way.
+
+Every press names the task that it acts on. A press that is sent twice is
+done once. A second add or note of the same text that a window sends before
+it has drawn the first one is refused. The worker tells it by the revision of
+the board that the window had drawn, and by the length of the log that it
+showed, so the same words added again on purpose go in, however soon. A
+second Done, move or delete finds the task already changed and is refused
+with a sentence that says where it is now.
+Starting an agent never makes a press wait: the press records when the task
+starts, and the worker's own queue starts the chat.
+
+The board's queue creates chats, and sends to or stops them, as the worker's
+own work, so BuildDog does not check that work against the viewer who pressed.
+The board checks it instead. A press that would start an agent, such as a
+start, turning pick-up on, or a move into Ready while the board picks tasks
+up, needs the right to create chats. A press that would stop or message a
+chat that the board started, such as Send back, an archive or a move back to
+Triage, needs the right to operate chats. Your own windows hold both. A paired
+device without them is refused with a sentence, and its start controls are
+disabled. The check reads the task under the board's lock, at the moment of
+the change.
+
+BuildDog refuses every action of a viewer that may only look, such as a paired
+device without leave to change extensions. Such a viewer is shown the board
+without the fields, switches, menus and buttons that change it, and its cards
+do not move.
+
+### Many tasks
+
+A lane draws its first 50 tasks in your order, and Done draws the 20 that
+entered it last. Each lane's count is its real total for what the viewer
+shows, and a lane that is cut ends with a line such as "12 more tasks are not
+shown." A task that you have just added or moved, or have open in the drawer,
+is drawn within those 50 even when its place is further down. A card's title and
+supporting line are cut to 120 characters, and the agent's names to 64. The
+full text stays in the task.
+
+BuildDog keeps a panel's shared model for each workspace that a viewer opens
+it from, and a model holds at most 448 KiB. A viewer draws at most 5,000
+components, and it counts the cards that its filter hides. So the worker
+builds the board once and writes into the model of each workspace only the
+cards of the filters that its viewers use, each card naming the filters that
+draw it. A model holds at most 300 cards and 400 KiB. When several viewers' filters
+together would hold more, each lane draws fewer cards, down to one.
 
 ### The task's drawer
 
 Pressing a card opens BuildDog's drawer over the board, titled with the
-task's title. It closes with its own close button, Escape, or a click beside
-it. Inside, in this order and with no labels:
+task's title. The task's full detail is read when the drawer opens, and goes
+into that viewer's own data, never into what every viewer shares. Inside, in
+this order and with no labels:
 
-- the agent's one-line question, while the task is In review;
+- the name of the task's project;
+- the agent's one-line question, and your answer, while the task is In
+  review: Done moves it to Done, and Send back saves your note in its log and
+  moves it back. The worker wakes the chat that holds it when the board
+  started that chat, and the drawer says when the note could not reach a
+  chat;
 - the body, as rendered Markdown;
+- Edit and Archive, or Restore and Delete for an archived task. A delete asks
+  first, because it cannot be undone. Edit changes the title and the body in
+  place, and a field that someone else changed meanwhile is not overwritten;
+- for a task in Triage or Ready, when it starts: as soon as an agent is free,
+  at a set time, or when its plan limit resets. A set time starts on the next
+  whole hour, and the time field under it changes it. The limit's reset is
+  offered only for a CLI whose limits BuildDog reports. A fourth choice takes
+  the start back, and says what the task does then;
+- its agent, chosen with BuildDog's picker. The picker shows the board's
+  agent until you choose one for the task, and a button puts the task back on
+  the board's agent;
 - the links: the chat that holds the task, with its agent's mark, then each
   pull request with its number and a mark that says whether it is open,
   merged or closed, then mock-ups, chats and any other address. Pressing a
-  chat brings it forward in BuildDog's window. Other links open as links;
-- for a task in Triage or Ready, its agent, chosen with BuildDog's picker,
-  and when it starts: as soon as an agent is free, at a set time, or when
-  its plan limit resets. The picker shows the board's agent until you choose
-  one for the task. The limit's reset is offered only for a CLI whose limits
-  BuildDog reports. A fourth choice takes the start back, and says what the
-  task does then: a task in Triage stays there, and one in Ready starts when
-  the board picks up tasks;
-- for a task In review, your answer: Done moves it to Done, and Send back
-  saves your note in its log and moves it back. The worker wakes the chat
-  that holds it when the board started that chat, and a toast says when the
-  note could not reach a chat;
-- the log of notes, newest first, each with how long ago it was written.
+  chat brings it forward in BuildDog's window. A field under them adds a
+  link;
+- a field that adds your note, then the log of notes, newest first, each with
+  how long ago it was written.
 
-The drawer's menu holds the less common actions: editing the title and the
-body, moving the task to any other lane, archiving it and deleting it. For a
-task in Triage or Ready that has an agent of its own, it also puts the task
-back on the board's agent. A delete asks first, in a dialog, because it
-cannot be undone, and the dialog says when the delete also stops the chat
-that the board started for the task. A body longer
-than 16,384 characters, which is the most that BuildDog's text area holds,
-keeps its text, and only the title can be edited then.
+A viewer's own data holds at most 32 KiB, so the drawer holds at most 12,000
+characters of the body, 10 links and the 30 newest notes, each cut short,
+with a sentence for the rest. A long task gives up the end of its body first,
+then its older notes, then its last links, until it fits. The drawer holds a
+task or the archive's list, never both. While you edit, the body is in the edit's field rather
+than shown, and a task whose title and body take more than 16 KiB cannot be
+edited on the board. The full text stays in the task.
+
+The button in the header opens the drawer on the archived tasks of what the
+viewer shows, the most recently changed first, and pressing one opens it.
 
 The picker also reports an effort for the model. The board does not keep it,
 because BuildDog's conversation service cannot start a chat with an effort
 yet.
 
-The drawer is drawn over the board in the same render, so it draws at most
-20,000 characters of the body, 10 links and the 30 newest notes, each cut
-short, with a sentence for the rest. The full text stays in the task.
-
-The button in the header opens the drawer on the archived tasks, the most
-recently changed first. Pressing one opens it in the drawer, where its menu
-brings it back or deletes it for good, and closing it goes back to the list.
-Each row has the same two actions as a context menu. The list draws the 100
-most recently changed tasks, with a sentence for the rest.
-
-The panel keeps the drawer's task, or the open archive, for the workspace,
-so it opens again as you left it.
-
-The board is a panel and not also a door. A door cannot be drawn with
-components, so it would need a second board drawn in HTML. A door also opens
-outside any workspace, and the board belongs to the project of the workspace
-that it is open in.
-
 ## Working on it
 
 The SDK is not on npm yet, so the repository carries a packed copy in
-`vendor/`, and `package.json` depends on that file. The copy is temporary.
+`vendor/`, and `package.json` depends on that file. The copy is version
+4.0.0-beta.1, packed from BuildDog's `feat/extension-surfaces` branch with
+`npm ci --ignore-scripts`, then `npm run build` and `npm pack` in
+`packages/extension-sdk`. Its version did not change from the copy before it,
+so `package-lock.json` carries the new file's integrity, and `npm ci`
+installs it rather than an older copy from npm's cache. The copy is temporary.
 Once `@builddog/extension-sdk` is published on npm, `package.json` will depend
 on the published version and `vendor/` will be deleted.
 
@@ -447,7 +471,8 @@ npm run dev     # load the extension into the BuildDog on this machine, and relo
 ```
 
 The tests run against the SDK's fake host, which keeps BuildDog's rules for
-permissions, storage and chats.
+permissions, storage and chats. The panel's tests open the board in the SDK's
+headless viewer, which runs BuildDog's own surface reader as a client does.
 
 ## Licence
 

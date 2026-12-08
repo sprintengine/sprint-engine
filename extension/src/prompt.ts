@@ -18,7 +18,7 @@ export function chatName(task: Pick<Task, 'id' | 'title'>): string {
 
 export function takePrompt(task: Pick<Task, 'id' | 'title'>): string {
   return [
-    `Sprint Engine started this chat to work task ${task.id} on the project's board, titled "${oneLine(task.title)}".`,
+    `Sprint Engine started this chat to work task ${task.id} on the board, titled "${oneLine(task.title)}".`,
     '',
     `First call the sprint_take tool with id "${task.id}". It records that this chat holds the task and answers with the task's body, links and notes. If it refuses, stop and say why in one sentence.`,
     '',

@@ -18,10 +18,11 @@ import {
   WorkspaceContextToken,
 } from '@builddog/extension-sdk'
 
-import { createBoards } from './boards'
 import { createEngine } from './engine'
 import { createLauncher, type Launcher } from './launcher'
-import { createMethods } from './methods'
+import { createOwner } from './owner'
+import { type BoardPanel, createBoardPanel } from './panel'
+import { createProjects } from './projects'
 import { createSources, type Sources } from './sources'
 import { createTools } from './tools'
 
@@ -44,20 +45,23 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const now = options.now ?? (() => Date.now())
   const storage = getModuleStorage(studio)
   let launcher: Launcher | null = null
-  const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits) })
-  const boards = createBoards(storage, studio.getService(WorkspaceContextToken), options.projectOf)
+  // The board's panel draws every change; it is made once the launcher and the owner's operations are.
+  let panel: BoardPanel | null = null
+  const changed = (): void => panel?.changed()
   const log = (message: string): void => console.warn(message)
+  const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits), log })
+  const projects = createProjects(studio.getService(WorkspaceContextToken), options.projectOf)
   const sources: Sources = createSources(studio, { now, log, ...(options.sources ? { supplied: options.sources } : {}) })
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 
   launcher = createLauncher({
     engine,
-    boards,
+    projects,
     chats,
     pullRequests: sources.pullRequests,
     limits: sources.limits,
     now,
-    emit: (topic, payload) => studio.emit(topic, payload),
+    changed,
     log,
     supports: (capability) => studio.supports(capability),
     ...(options.sendWait !== undefined ? { sendWait: options.sendWait } : {}),
@@ -67,15 +71,17 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   studio.registerMcpTools(
     createTools({
       engine,
-      boards,
+      projects,
       chatInfo: (agentId) => board.chatInfo(agentId),
-      beforeTake: (root, id) => board.beforeTake(root, id),
+      beforeTake: (id) => board.beforeTake(id),
     }),
   )
 
-  studio.registerMethods(
-    createMethods({ engine, boards, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, emit: (topic, payload) => studio.emit(topic, payload) }),
-  )
+  const owner = createOwner({ engine, launcher: board, limits: sources.limits, pullRequests: sources.pullRequests, now, changed })
+  if (studio.supports('surface-panels')) {
+    panel = createBoardPanel({ engine, launcher: board, owner, projects, limits: sources.limits, now, log })
+    studio.registerPanels([panel.panel])
+  }
 
   // Everything below is the worker's own background work: the queue, the
   // listeners and the regular check all start here, in `activate`.
@@ -97,7 +103,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
     board.stop()
   })
 
-  return { engine, boards, launcher: board }
+  return { engine, projects, launcher: board, owner, panel }
 }
 
 export function activate(studio: MainHost): void {
