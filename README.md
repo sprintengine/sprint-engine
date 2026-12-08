@@ -235,8 +235,12 @@ project that its chat works in. Task ids are one series for the whole board.
 
 Each task is one stored value, and so is each feature. Beside them an index
 keeps one short row per task, so listing the board reads one value and never a
-task's body. Archived tasks have their rows in a value of their own. A lost
-index is rebuilt from the tasks.
+task's body. That one index holds the live tasks of every project on the
+server, and BuildDog stores a value of at most 1 MB. A full index refuses a
+new task with a sentence that asks you to archive tasks in Done. A row takes
+about 250 bytes for a task with a short title, so the index holds about 4,000
+live tasks, and fewer when their titles are long. Archived tasks have their rows in a value of their own, with the same
+limit. A lost index is rebuilt from the tasks.
 
 BuildDog caps one stored value at 1 MB, so a task stays well under it. A task
 keeps at most 20 links, of which at most 10 are pull requests, and a pull
@@ -385,7 +389,9 @@ do not move.
 
 A lane draws its first 50 tasks in your order, and Done draws the 20 that
 entered it last. Each lane's count is its real total for what the viewer
-shows, so a lane that is cut says how many it holds. A card's title and
+shows, and a lane that is cut ends with a line such as "12 more tasks are not
+shown." A task that you have just added or moved, or have open in the drawer,
+is drawn within those 50 even when its place is further down. A card's title and
 supporting line are cut to 120 characters, and the agent's names to 64. The
 full text stays in the task.
 
@@ -393,8 +399,8 @@ BuildDog keeps a panel's shared model for each workspace that a viewer opens
 it from, and a model holds at most 448 KiB. A viewer draws at most 5,000
 components, and it counts the cards that its filter hides. So the worker
 builds the board once and writes into the model of each workspace only the
-cards of what its viewers show, each card naming the filters that draw it. A
-model holds at most 300 cards and 400 KiB. When several viewers' filters
+cards of the filters that its viewers use, each card naming the filters that
+draw it. A model holds at most 300 cards and 400 KiB. When several viewers' filters
 together would hold more, each lane draws fewer cards, down to one.
 
 ### The task's drawer
