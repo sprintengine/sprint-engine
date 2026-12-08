@@ -64,6 +64,7 @@ import {
 import {
   archivedView,
   type BoardState,
+  type CardModel,
   countsFor,
   DETAIL_BUDGET,
   detailView,
@@ -675,13 +676,21 @@ export function createBoardPanel(deps: BoardPanelDeps) {
 
   /**
    * Where a card that a viewer dropped goes: before the card that it was
-   * dropped in front of, which the worker finds under the board's lock, else
-   * at the end. Done keeps the newest first, so a place there means nothing.
+   * dropped in front of, which the worker finds under the board's lock. A card
+   * dropped below the last one goes just after the last card that this
+   * viewer's filter draws in the lane, rather than after every task that its
+   * lane hides, where the viewer would no longer see it. Done keeps the newest
+   * first, so a place there means nothing.
    */
-  const placeOf = (id: string, lane: LaneId, beforeCardId: Value | undefined): Record<string, string | number> => {
+  const placeOf = (event: Event, id: string, lane: LaneId, beforeCardId: Value | undefined): Record<string, string | number> => {
     if (lane === 'done') return {}
     if (typeof beforeCardId === 'string' && beforeCardId !== id) return { before: beforeCardId }
-    return { index: state.rows.length }
+    const filter = filterOf(event.viewer.id, event.workspaceId)
+    const cards = (event.model.read(`/lanes/${lane}`) ?? []) as unknown as CardModel[]
+    const drawn = cards.filter((card) => card.id !== id && card.in.includes(filter))
+    const last = drawn.at(-1)
+    // A lane that this viewer draws empty takes the card at its end.
+    return last ? { after: last.id } : { index: state.rows.length }
   }
 
   /** The project and feature that a viewer adds to: the one it shows, else its own workspace's project. */
@@ -713,7 +722,7 @@ export function createBoardPanel(deps: BoardPanelDeps) {
       const row = (await engine.readIndex()).rows.find((each) => each.id === id)
       if (!row || row.archived) return event.edit.refuse(`Task ${id} is no longer on the board, so it was not moved.`)
       const from = move.fromLaneId
-      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) })
+      const answer = await owner.run('task.move', { id, lane: to, ...placeOf(event, id, to, move.beforeCardId), ...(isLane(from) ? { from } : {}) })
       if (!done(answer, event)) return
       await publish()
     },

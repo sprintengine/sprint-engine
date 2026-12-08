@@ -235,6 +235,26 @@ test('with very many tasks, each lane draws its first cards and states its real 
   clean(viewer)
 })
 
+test('a card dropped below the last card that a viewer draws in a full lane goes just after that card', async () => {
+  const { engine, owner, open, drawn } = await board()
+  // Ready holds 60 tasks of each project, one after the other, so the app's filter draws 50 and hides 10.
+  for (let i = 1; i <= 60; i += 1) {
+    await engine.add(ROOT, { title: `App ${i}`, lane: 'ready' }, owner)
+    await engine.add(SITE, { title: `Site ${i}`, lane: 'ready' }, owner)
+  }
+  await engine.add(ROOT, { title: 'Dropped' }, owner)
+  const viewer = await open()
+  const shown = cardsIn(viewer, 'ready')
+  assert.equal(shown.length, 50)
+  await viewer.move({ type: 'BoardCard', label: 'Dropped' }, { toLaneId: 'ready', index: 50 })
+  await drawn(viewer)
+  assert.deepEqual(viewer.refusals, [])
+  const ready = (await engine.list({ lane: 'ready' })).map((row) => row.title)
+  assert.equal(ready[ready.indexOf(shown.at(-1) as string) + 1], 'Dropped')
+  assert.equal(ready.filter((title) => title.startsWith('App')).length, 60)
+  clean(viewer)
+})
+
 test('the shared model holds at most 300 cards, whatever filters its viewers use', () => {
   const lanes = ['triage', 'ready', 'in_progress', 'in_review'] as const
   const rows = [ROOT, SITE].flatMap((project, p) =>
