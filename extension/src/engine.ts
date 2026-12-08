@@ -1022,31 +1022,6 @@ export function createEngine(deps: EngineDeps) {
       })
     },
 
-    async editFeature(id: string, input: { name?: string; body?: string; archived?: boolean }): Promise<Feature> {
-      return change(async (store, index) => {
-        const feature = await store.readFeature(id)
-        const row = index.features.find((known) => known.id === id)
-        if (!feature || !row) throw new OpError('not_found', `There is no feature ${id} on this board.`)
-        if (input.name !== undefined) {
-          const clash = index.features.find(
-            (known) => known.id !== id && known.project === feature.project && known.name.toLowerCase() === input.name?.toLowerCase(),
-          )
-          if (clash) throw new OpError('conflict', `There is already a feature named ${input.name}.`)
-          feature.name = input.name
-          row.name = input.name
-        }
-        if (input.body !== undefined) feature.body = input.body
-        if (input.archived !== undefined) {
-          feature.archived = input.archived
-          row.archived = input.archived
-        }
-        feature.updatedAt = deps.now()
-        await store.writeFeature(feature)
-        await store.writeIndex(index)
-        return feature
-      })
-    },
-
     async settings(): Promise<BoardSettings> {
       return store.readSettings()
     },

@@ -96,14 +96,14 @@ test('a task set to start when the limit resets does not start before it, even w
 })
 
 test('"when the limit resets" is offered only for CLIs whose limit the app reports', async () => {
-  const { limits, run } = await setup({ limitClis: ['claude-code', 'codex'] })
-  await run('task.add', { title: 'A', cli: 'cursor' })
+  const { limits, run, engine, owner } = await setup({ limitClis: ['claude-code', 'codex'] })
+  await engine.add(ROOT, { title: 'A', cli: 'cursor' }, owner)
   const refused = await run('task.set-start', { id: 't1', start: { kind: 'reset' } })
   assert.equal(!refused.ok && refused.code, 'invalid')
   assert.match(!refused.ok ? refused.message : '', /does not report a plan limit/)
 
   // A known CLI whose reset time the app does not know yet is refused too.
-  await run('task.add', { title: 'B', cli: 'codex' })
+  await engine.add(ROOT, { title: 'B', cli: 'codex' }, owner)
   limits.set('codex', { limited: false, resetsAt: null })
   const unknown = await run('task.set-start', { id: 't2', start: { kind: 'reset' } })
   assert.match(!unknown.ok ? unknown.message : '', /does not know yet when/)

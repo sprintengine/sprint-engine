@@ -40,6 +40,11 @@ test('refusals come back as answers with a code and a sentence', async () => {
   assert.equal(!invalid.ok && invalid.code, 'invalid')
   const extra = await run('task.add', { title: 'A', colour: 'red' })
   assert.equal(!extra.ok && extra.code, 'invalid')
+  // The panel adds to Triage by a title, so a lane or an agent is not taken.
+  for (const field of [{ lane: 'ready' }, { cli: 'codex' }, { model: 'opus' }, { body: 'Words.' }]) {
+    const refused = await run('task.add', { title: 'A', ...field })
+    assert.equal(!refused.ok && refused.code, 'invalid')
+  }
   const nowhere = await board.worker.owner.run('task.add', { title: 'A' })
   assert.match(!nowhere.ok ? nowhere.message : '', /Choose a project on the board first/)
 })
@@ -61,7 +66,7 @@ test('a start time can be set and cleared without a CLI, and makes no scheduled 
   const board = await setup()
   const { fake, engine } = board
   const run = runner(board)
-  await run('task.add', { title: 'A', lane: 'ready' })
+  await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
   const at = Date.UTC(2026, 11, 8, 6, 30)
   assert.ok((await run('task.set-start', { id: 't1', start: { kind: 'at', at } })).ok)
   assert.deepEqual((await engine.get('t1')).start, { kind: 'at', at })
@@ -176,7 +181,7 @@ test('an archived task whose chat the board is still stopping is not deleted yet
 test('a start is refused while no CLI can be found for the task', async () => {
   const board = await setup({ boardCli: null })
   const run = runner(board)
-  await run('task.add', { title: 'A', lane: 'ready' })
+  await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
   for (const start of [{ kind: 'at', at: Date.UTC(2026, 11, 8, 6, 30) }, { kind: 'reset' }]) {
     const answer = await run('task.set-start', { id: 't1', start })
     assert.equal(!answer.ok && answer.code, 'invalid')
@@ -190,7 +195,7 @@ test('turning pick-up on starts the tasks already in Ready', async () => {
   const board = await setup()
   const { settled, chats } = board
   const run = runner(board)
-  await run('task.add', { title: 'A', lane: 'ready' })
+  await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
   await settled()
   assert.equal(chats().length, 0)
   const answer = await run('settings.set', { pickUpReady: true, maxAgents: 2 })
@@ -206,7 +211,7 @@ test('send back answers whether the note reached the chat', async () => {
   const { fake, settled, chats } = board
   const run = runner(board)
   await run('settings.set', { pickUpReady: true })
-  await run('task.add', { title: 'A', lane: 'ready' })
+  await board.engine.add(ROOT, { title: 'A', lane: 'ready' }, { kind: 'owner' })
   await settled()
   const chat = chats()[0]?.summary
   assert.ok(chat)
@@ -216,16 +221,12 @@ test('send back answers whether the note reached the chat', async () => {
   assert.equal((answer.result as { delivered: boolean }).delivered, true)
 })
 
-test('features can be added, renamed and archived', async () => {
+test('a feature is added to the project, and a second one of the same name is refused', async () => {
   const board = await setup()
   const run = runner(board)
   const added = await run('feature.add', { name: 'Search', body: 'Find things.' })
   assert.ok(added.ok)
-  const id = (added.result as { id: string }).id
-  assert.ok((await run('feature.edit', { id, name: 'Find', archived: true })).ok)
-  const list = await run('feature.list', {})
-  assert.ok(list.ok)
-  assert.deepEqual((list.result as Array<{ name: string; archived: boolean }>).map((f) => [f.name, f.archived]), [['Find', true]])
-  const clash = await run('feature.add', { name: 'find' })
+  assert.deepEqual((await board.engine.features(ROOT)).map((feature) => feature.name), ['Search'])
+  const clash = await run('feature.add', { name: 'search' })
   assert.equal(!clash.ok && clash.code, 'conflict')
 })

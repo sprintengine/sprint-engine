@@ -6,7 +6,7 @@
 // agent's tool call is checked. An operation answers `{ ok: true, result }`,
 // or `{ ok: false, code, message }` with a sentence that the panel shows.
 
-import type { Engine, FeatureView, Guard } from './engine'
+import type { Engine, Guard } from './engine'
 import { OpError } from './errors'
 import { type Launcher, RESET_MARGIN_MS } from './launcher'
 import { type BoardSettings, type Feature, type Lane, LIMITS, MAX_AGENTS_LIMIT, normaliseUrl, type StartRule, type Task } from './model'
@@ -46,9 +46,7 @@ export type OwnerResults = {
   'task.send-back': { task: Task; delivered: boolean; reason?: string }
   'task.set-start': Task
   'task.set-agent': Task
-  'feature.list': FeatureView[]
   'feature.add': Feature
-  'feature.edit': Feature
   'settings.set': BoardSettings
 }
 
@@ -118,20 +116,13 @@ export function createOwner(deps: OwnerDeps) {
       },
     },
 
+    // The panel adds a task by its title, to Triage, in the project or feature that the viewer shows.
     'task.add': {
-      allowed: ['title', 'body', 'feature', 'lane', 'cli', 'model'],
+      allowed: ['title', 'feature'],
       async run(input, context) {
         const title = read.text(input, 'title', { max: LIMITS.title, required: true, oneLine: true }) as string
-        const body = read.text(input, 'body', { max: LIMITS.body })
         const feature = read.text(input, 'feature', { max: LIMITS.featureName, oneLine: true })
-        const lane = read.lane(input, 'lane', ['triage', 'ready', 'in_progress'])
-        const cli = read.agentId(input, 'cli')
-        const model = read.agentId(input, 'model')
-        return engine.add(
-          projectOf(context),
-          { title, ...(body ? { body } : {}), ...(feature ? { feature } : {}), ...(lane ? { lane } : {}), ...(cli ? { cli } : {}), ...(model ? { model } : {}) },
-          owner,
-        )
+        return engine.add(projectOf(context), { title, ...(feature ? { feature } : {}) }, owner)
       },
     },
 
@@ -281,37 +272,12 @@ export function createOwner(deps: OwnerDeps) {
       },
     },
 
-    'feature.list': {
-      allowed: [],
-      async run(_input, context) {
-        return engine.features(context.project)
-      },
-    },
-
     'feature.add': {
       allowed: ['name', 'body'],
       async run(input, context) {
         const name = read.text(input, 'name', { max: LIMITS.featureName, required: true, oneLine: true }) as string
         const body = read.text(input, 'body', { max: LIMITS.body })
         const feature = await engine.addFeature(projectOf(context), name, body ?? '')
-        deps.changed()
-        return feature
-      },
-    },
-
-    'feature.edit': {
-      allowed: ['id', 'name', 'body', 'archived'],
-      async run(input) {
-        const featureId = read.text(input, 'id', { max: 20, required: true, oneLine: true }) as string
-        const name = read.text(input, 'name', { max: LIMITS.featureName, oneLine: true })
-        const body = read.text(input, 'body', { max: LIMITS.body })
-        const archived = read.bool(input, 'archived')
-        if (name !== undefined && name.length === 0) throw new read.InputError('"name" must not be empty.')
-        const feature = await engine.editFeature(featureId, {
-          ...(name === undefined ? {} : { name }),
-          ...(body === undefined ? {} : { body }),
-          ...(archived === undefined ? {} : { archived }),
-        })
         deps.changed()
         return feature
       },
