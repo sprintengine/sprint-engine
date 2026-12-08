@@ -50,7 +50,7 @@ export function createWorker(studio: MainHost, options: WorkerOptions = {}) {
   const changed = (): void => panel?.changed()
   const log = (message: string): void => console.warn(message)
   const engine = createEngine({ storage, now, committed: (commits) => launcher?.committed(commits), log })
-  const projects = createProjects(storage, studio.getService(WorkspaceContextToken), options.projectOf)
+  const projects = createProjects(studio.getService(WorkspaceContextToken), options.projectOf)
   const sources: Sources = createSources(studio, { now, log, ...(options.sources ? { supplied: options.sources } : {}) })
   const chats = studio.supports('conversations') ? getConversationService(studio) : null
 

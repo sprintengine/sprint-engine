@@ -185,6 +185,29 @@ test('while every project is shown, a card names its project, and the drawer alw
   clean(viewer)
 })
 
+test('a project is listed while it has tasks or features, or while the board is open in one of its workspaces', async () => {
+  const { engine, owner, open, drawn } = await board()
+  await engine.add(ROOT, { title: 'App card' }, owner)
+  const app = await open('ws-app')
+  const names = () => (app.read('/filters') as Array<{ name: string }>).map((row) => row.name)
+  assert.deepEqual(names(), ['Every project', 'app'])
+  // The board opened in the site's workspace lists the site, though it has no task yet.
+  const site = await open('ws-site')
+  await drawn(app, site)
+  assert.deepEqual(names(), ['Every project', 'app', 'site'])
+  // Once it is closed there, and the site has nothing on the board, the site is no longer listed.
+  await site.close()
+  await engine.add(ROOT, { title: 'Another' }, owner)
+  await drawn(app)
+  assert.deepEqual(names(), ['Every project', 'app'])
+  // A feature keeps a project listed.
+  await engine.addFeature(SITE, 'Search', '')
+  await engine.add(ROOT, { title: 'One more' }, owner)
+  await drawn(app)
+  assert.deepEqual(names(), ['Every project', 'app', 'site', 'Search'])
+  clean(app)
+})
+
 test('an agent’s change through the tools reaches an open board', async () => {
   const { fake, open, drawn } = await board()
   const viewer = await open()

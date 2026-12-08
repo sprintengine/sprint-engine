@@ -326,7 +326,8 @@ sentence.
   in review, in progress and the rest. Pressing a row shows only that
   project's tasks. The chosen project's features are listed under it, and
   pressing one shows only its tasks. A field under the list adds a feature to
-  the chosen project.
+  the chosen project. A project is listed while it has tasks or features, or
+  while the board is open in one of its workspaces.
 - A board opened from inside a project starts on that project, and one press
   on "Every project" shows them all. A board opened outside any project shows
   every project. What a viewer shows is its own, so choosing a project in one

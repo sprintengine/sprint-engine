@@ -11,26 +11,21 @@
 // workspace may report the worktree's own folder. `projectRootOf` follows a
 // worktree's `.git` file to its main checkout, as BuildDog does for its store.
 //
-// The extension also keeps, in its global store, the list of projects that it
-// has seen, so that the board's filter can offer a project with no tasks yet.
+// The board lists a project while it has tasks or features, or while someone
+// has the board open from one of its workspaces, so nothing here is stored.
 
 import { lstatSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
-import type { ModuleStorageService, WorkspaceContextService } from '@builddog/extension-sdk'
+import type { WorkspaceContextService } from '@builddog/extension-sdk'
 
 import { OpError } from './errors'
-import { StoreError } from './store'
-
-const PROJECTS_KEY = 'projects'
 
 export type Projects = {
   /** The project (the folder of its main checkout) of a workspace. */
   projectFor(workspaceId: string): Promise<string>
   /** The project of a tool call, from its workspace, or the only open project when the call names none. */
   projectForCall(workspaceId: string | undefined): Promise<string>
-  /** Every project this extension has seen. */
-  all(): Promise<string[]>
   /** An open workspace of a project, preferring `hint` while it is still open. */
   workspaceFor(project: string, hint: string | undefined): Promise<string | null>
 }
@@ -50,41 +45,7 @@ export function projectRootOf(folder: string): string {
   }
 }
 
-export function createProjects(
-  storage: ModuleStorageService,
-  workspaces: WorkspaceContextService | undefined,
-  projectOf: (folder: string) => string = projectRootOf,
-): Projects {
-  // One read for every caller: two calls side by side must share one set, or
-  // the second one's write would drop the first one's board.
-  let known: Promise<Set<string>> | null = null
-
-  const load = (): Promise<Set<string>> => {
-    known ??= (async () => {
-      const result = await storage.get({ key: PROJECTS_KEY })
-      if (!result.ok) {
-        known = null
-        throw new StoreError(result.code, `The list of projects could not be read: ${result.message}`)
-      }
-      const value = result.found ? (result.value as { roots?: unknown }) : undefined
-      const roots = Array.isArray(value?.roots) ? value.roots.filter((root): root is string => typeof root === 'string') : []
-      return new Set(roots)
-    })()
-    return known
-  }
-
-  const remember = async (root: string): Promise<void> => {
-    const roots = await load()
-    if (roots.has(root)) return
-    roots.add(root)
-    const saved = await storage.set({ key: PROJECTS_KEY, value: { roots: [...roots] } })
-    if (!saved.ok) {
-      // Forget it again, so that the next call tries to save it once more.
-      roots.delete(root)
-      throw new StoreError(saved.code, `The project could not be remembered: ${saved.message}`)
-    }
-  }
-
+export function createProjects(workspaces: WorkspaceContextService | undefined, projectOf: (folder: string) => string = projectRootOf): Projects {
   const context = (): WorkspaceContextService => {
     if (!workspaces) throw new OpError('unavailable', 'This BuildDog does not tell extensions about its workspaces.')
     return workspaces
@@ -96,9 +57,7 @@ export function createProjects(
       throw new OpError('unavailable', 'BuildDog does not know that workspace yet. Try again in a moment.')
     }
     if (!view.folderPath) throw new OpError('not_allowed', 'This workspace has no project folder, so it has no tasks on the board.')
-    const project = projectOf(view.folderPath)
-    await remember(project)
-    return project
+    return projectOf(view.folderPath)
   }
 
   return {
@@ -107,17 +66,11 @@ export function createProjects(
       if (workspaceId) return projectFor(workspaceId)
       const open = await context().list()
       const roots = [...new Set(open.map((entry) => entry.folderPath).filter((path): path is string => !!path).map(projectOf))]
-      if (roots.length === 1) {
-        await remember(roots[0] as string)
-        return roots[0] as string
-      }
+      if (roots.length === 1) return roots[0] as string
       throw new OpError(
         'not_allowed',
         'This call does not say which project it is for. Call the tool from a chat in BuildDog, in the project that you mean.',
       )
-    },
-    async all() {
-      return [...(await load())]
     },
     async workspaceFor(project, hint) {
       const service = context()

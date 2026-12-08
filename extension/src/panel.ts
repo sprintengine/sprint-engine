@@ -559,7 +559,13 @@ export function createBoardPanel(deps: BoardPanelDeps) {
   let state: BoardState = { rows: [], features: [], projects: [], settings: DEFAULT_SETTINGS, working: new Set(), now: deps.now() }
 
   const readBoard = async (): Promise<BoardState> => {
-    const [index, settings, activity, known] = await Promise.all([engine.readIndex(), engine.settings(), launcher.activity(), projects.all()])
+    const [index, settings, activity] = await Promise.all([engine.readIndex(), engine.settings(), launcher.activity()])
+    // A project is listed while it has tasks or features, or while the board is open in one of its workspaces.
+    const viewed = [...rooms].flatMap((workspaceId) => {
+      const project = workspaceId === null ? undefined : homes.get(workspaceId)
+      return project ? [project] : []
+    })
+    const known = [...new Set([...index.rows.map((row) => row.project), ...index.features.map((feature) => feature.project), ...viewed])]
     return { rows: index.rows, features: index.features, projects: known, settings, working: new Set(activity.working), now: deps.now() }
   }
 
@@ -651,24 +657,26 @@ export function createBoardPanel(deps: BoardPanelDeps) {
 
   const publishOnce = async (): Promise<void> => {
     if (rooms.size === 0) return
-    state = await readBoard()
-    const viewers = panel.viewers()
-    const live = new Set(viewers.map((viewer) => viewer.id))
+    // What belonged to viewers that have gone is dropped first, so that the board is read without them.
+    const live = new Set(panel.viewers().map((viewer) => viewer.id))
     for (const map of [filters, drawers, told, kept]) for (const id of [...map.keys()]) if (!live.has(id)) map.delete(id)
     for (const workspaceId of [...rooms]) {
-      const here = panel.viewers(workspaceId)
-      if (here.length === 0 && panel.forget(workspaceId)) {
-        rooms.delete(workspaceId)
-        continue
-      }
-      const wanted = [homeFilter(workspaceId), ...here.map((viewer) => filterOf(viewer.id, workspaceId))]
+      if (panel.viewers(workspaceId).length > 0 || !panel.forget(workspaceId)) continue
+      rooms.delete(workspaceId)
+      // Its project is asked again when the board is next opened there.
+      if (workspaceId !== null) homes.delete(workspaceId)
+    }
+    if (rooms.size === 0) return
+    state = await readBoard()
+    for (const workspaceId of rooms) {
+      const wanted = [homeFilter(workspaceId), ...panel.viewers(workspaceId).map((viewer) => filterOf(viewer.id, workspaceId))]
       try {
         panel.model(workspaceId).replace(asJson(fittedModel(state, wanted, keepOf(workspaceId))))
       } catch {
         // The model is still loading, and its load reads the board itself.
       }
     }
-    for (const viewer of viewers) {
+    for (const viewer of panel.viewers()) {
       put(viewer.id, '/view/counts', countsFor(state.rows, filterOf(viewer.id, viewer.workspaceId)))
       await redraw(viewer.id, viewer.workspaceId)
     }
